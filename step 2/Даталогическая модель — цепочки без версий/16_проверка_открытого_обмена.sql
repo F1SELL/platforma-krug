@@ -197,22 +197,18 @@ BEGIN
        OR cycle.receiving_wish_id IS DISTINCT FROM -16125 THEN
         RAISE EXCEPTION 'Added wish not selected after rotating the cycle: %',cycle;
     END IF;
-    new_offer := propose_exchange(-16005,20,2);
-    IF new_offer IS NULL OR NOT EXISTS (SELECT 1 FROM v_chain_links WHERE chain_id=new_offer AND wish_id=-16126)
-       OR (SELECT count(*) FROM wishes WHERE id IN (-16107,-16117,-16118) AND status='ACTIVE') <> 3 THEN
-        RAISE EXCEPTION 'Added wish did not permit a new proposal with older wishes still active';
+    -- Фактическое замыкающее желание Z имеет более низкий приоритет, чем
+    -- W с совпадающим состоянием и более раннее несовпадающее желание Y.
+    IF (SELECT array_agg(c.receiving_wish_id ORDER BY c.ordinality)
+        FROM find_exchange_cycles(-16005,20,2) WITH ORDINALITY c)
+       IS DISTINCT FROM ARRAY[-16108,-16106,-16126]::bigint[] THEN
+        RAISE EXCEPTION 'Substituted closing wish bypassed earlier or condition-matching wishes';
     END IF;
-    PERFORM record_exchange_decision(new_offer,-16007,false);
-    IF EXISTS (SELECT 1 FROM find_exchange_cycles(-16005,20,2) WHERE -16007=ANY(item_ids))
-       OR propose_exchange(-16007,20,2) IS NOT NULL THEN
-        RAISE EXCEPTION 'An already rejected newly added wish permitted another proposal';
-    END IF;
-
     alternative := propose_exchange(-16005,20,2);
     IF alternative IS NULL OR NOT EXISTS (
         SELECT 1 FROM v_chain_links WHERE chain_id=alternative AND wish_id=-16108
     ) THEN
-        RAISE EXCEPTION 'Did not continue to a different directed pair after refusal';
+        RAISE EXCEPTION 'Matching-condition wish did not outrank a new lower-priority wish';
     END IF;
     -- Административная отмена без ответа участника освобождает вещи, но не
     -- исключает такой же цикл. После отказа участника новый цикл уже исключён.
@@ -228,6 +224,26 @@ BEGIN
         RAISE EXCEPTION 'Administrative cancellation suppressed the same cycle';
     END IF;
     PERFORM record_exchange_decision(new_offer,-16008,false);
+    alternative := propose_exchange(-16005,20,2);
+    IF alternative IS NULL OR NOT EXISTS (
+        SELECT 1 FROM v_chain_links WHERE chain_id=alternative AND wish_id=-16106
+    ) THEN
+        RAISE EXCEPTION 'Earlier mismatching wish did not outrank a newly added mismatching wish';
+    END IF;
+    PERFORM record_exchange_decision(alternative,-16006,false);
+
+    new_offer := propose_exchange(-16005,20,2);
+    IF new_offer IS NULL OR NOT EXISTS (SELECT 1 FROM v_chain_links WHERE chain_id=new_offer AND wish_id=-16126)
+       OR (SELECT count(*) FROM wishes WHERE id IN (-16107,-16117,-16118) AND status='ACTIVE') <> 3 THEN
+        RAISE EXCEPTION 'Added wish did not permit a new proposal with older wishes still active';
+    END IF;
+    PERFORM record_exchange_decision(new_offer,-16007,false);
+    IF EXISTS (SELECT 1 FROM find_exchange_cycles(-16005,20,2) WHERE -16007=ANY(item_ids))
+       OR propose_exchange(-16007,20,2) IS NOT NULL
+       OR propose_exchange(-16005,20,2) IS NOT NULL THEN
+        RAISE EXCEPTION 'An already rejected newly added wish permitted another proposal';
+    END IF;
+
     UPDATE wishes SET status='CANCELLED' WHERE id IN (-16107,-16117,-16118,-16126,-16108,-16106);
     INSERT INTO wishes (id,item_id,category_id,target_item_id,desired_condition,status,created_at)
     VALUES (-16127,-16007,-16005,-16005,'GOOD','ACTIVE',clock_timestamp());

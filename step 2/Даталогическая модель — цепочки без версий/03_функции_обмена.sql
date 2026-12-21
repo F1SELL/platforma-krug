@@ -158,11 +158,8 @@ BEGIN
     -- Явное желание на стартовую вещь важнее свободного выбора. Совпадение
     -- указанного состояния повышает приоритет, затем действует очередь желаний.
     FOR closing IN
-        SELECT src, owner, wish, at, value
-        FROM (
-            -- Одна замыкающая направленная пара — одно лучшее желание.
-            SELECT DISTINCT ON (e.offered_item_id)
-                   e.offered_item_id AS src, e.offered_owner_id AS owner,
+        WITH incoming AS MATERIALIZED (
+            SELECT e.offered_item_id AS src, e.offered_owner_id AS owner,
                    e.wish_id AS wish, e.wish_created_at AS at, offered.exchange_value AS value,
                    (w.category_id IS NULL) AS is_open,
                    (w.desired_condition IS NOT DISTINCT FROM desired.condition) AS condition_matches
@@ -176,9 +173,48 @@ BEGIN
                 AND EXISTS (SELECT 1 FROM participants p JOIN pickup_points pt ON pt.id = p.default_pickup_point_id
                             WHERE p.id = e.desired_owner_id AND pt.status = 'ACTIVE')
             ))
-            ORDER BY e.offered_item_id, is_open, condition_matches DESC, e.wish_created_at, e.wish_id
-        ) AS candidates
-        ORDER BY is_open, condition_matches DESC, at, wish
+        ), primary_wishes AS (
+            SELECT DISTINCT ON (src) src, wish, at
+            FROM incoming
+            ORDER BY src, is_open, condition_matches DESC, at, wish
+        ), prior_rejections AS (
+            -- Только история направлений, замыкающихся на стартовую вещь.
+            SELECT closing_link.offered_item_id AS src, old_chain.id AS chain_id,
+                   coalesce(rejection.at,
+                       (SELECT max(a.created_at) FROM audit_log a WHERE a.entity_type = 'exchange_chains'
+                        AND a.entity_id = old_chain.id AND a.action_code = 'EXCHANGE_CANCELLED' AND a.result = 'SUCCESS'),
+                       old_chain.confirmation_deadline) AS rejected_at
+            FROM v_chain_links closing_link
+            JOIN primary_wishes best ON best.src = closing_link.offered_item_id
+            JOIN exchange_chains old_chain ON old_chain.id = closing_link.chain_id
+            CROSS JOIN LATERAL (
+                SELECT max(cp.decision_at) AS at
+                FROM chain_participants cp WHERE cp.chain_id = old_chain.id
+                  AND cp.decision_status IN ('REJECTED','EXPIRED')
+            ) rejection
+            WHERE closing_link.desired_item_id = p_item_id AND old_chain.status = 'CANCELLED'
+              AND (rejection.at IS NOT NULL
+                   OR (old_chain.cancel_reason IN ('Участник отказался','Истёк срок согласования')
+                       AND NOT EXISTS (
+                           SELECT 1 FROM audit_log a WHERE a.entity_type = 'exchange_chains'
+                             AND a.entity_id = old_chain.id AND a.action_code = 'CANCELLATION_REQUEST'
+                             AND a.result = 'SUCCESS'
+                       )))
+        ), histories AS (
+            SELECT src, min(rejected_at) AS first_rejection_at,
+                   jsonb_object_agg(chain_id,rejected_at) AS rejections
+            FROM prior_rejections GROUP BY src
+        )
+        -- Основной вариант дополняют только желания, которые могли появиться
+        -- после отказа в одном из прежних циклов. Приоритет вычисляется по
+        -- фактическому замыкающему желанию, а пригодность — по полному пути.
+        SELECT i.src, i.owner, i.wish, i.at, i.value,
+               best.wish AS primary_wish, best.at AS primary_at, h.rejections
+        FROM incoming i
+        JOIN primary_wishes best ON best.src = i.src
+        LEFT JOIN histories h ON h.src = i.src
+        WHERE i.wish = best.wish OR i.at > h.first_rejection_at
+        ORDER BY i.is_open, i.condition_matches DESC, i.at, i.wish
     LOOP
         -- Обратная достижимость до замыкающей вещи. Через EXISTS ищем только
         -- новые вершины, одного предшественника не сохраняем несколько раз.
@@ -239,42 +275,22 @@ BEGIN
 
             IF current_item = closing.src THEN
                 item_ids := path_items;
-                wish_ids := path_wishes || closing.wish;
-                receiving_wish_id := closing.wish;
-                receiving_wish_at := closing.at;
+                wish_ids := path_wishes || closing.primary_wish;
+                receiving_wish_id := closing.primary_wish;
+                receiving_wish_at := closing.primary_at;
                 -- Идентичность ранее отклонённого предложения определяется
                 -- направленными парами вещей, независимо от старта цикла и
                 -- от того, какое из прежних желаний сейчас имеет приоритет.
-                WITH matching_cycles AS (
-                    SELECT old_chain.id, old_chain.cancel_reason, old_chain.confirmation_deadline
-                    FROM v_chain_links closing_link
-                    JOIN exchange_chains old_chain ON old_chain.id = closing_link.chain_id
-                    JOIN v_chain_links old_edge ON old_edge.chain_id = old_chain.id
-                    WHERE closing_link.offered_item_id = closing.src AND closing_link.desired_item_id = p_item_id
-                      AND old_chain.status = 'CANCELLED'
-                    GROUP BY old_chain.id
+                SELECT max(matching.rejected_at) INTO last_rejection_at
+                FROM (
+                    SELECT h.value::timestamptz AS rejected_at
+                    FROM jsonb_each_text(coalesce(closing.rejections,'{}'::jsonb)) h
+                    JOIN v_chain_links old_edge ON old_edge.chain_id = h.key::bigint
+                    GROUP BY h.key,h.value
                     HAVING count(*) = depth AND count(*) FILTER (
                         WHERE old_edge.desired_item_id = item_ids[1 + array_position(item_ids,old_edge.offered_item_id) % depth]
                     ) = count(*)
-                )
-                SELECT max(coalesce(rejection.at,
-                    (SELECT max(a.created_at) FROM audit_log a WHERE a.entity_type = 'exchange_chains'
-                     AND a.entity_id = old_chain.id AND a.action_code = 'EXCHANGE_CANCELLED' AND a.result = 'SUCCESS'),
-                    old_chain.confirmation_deadline))
-                INTO last_rejection_at
-                FROM matching_cycles old_chain
-                CROSS JOIN LATERAL (
-                    SELECT max(cp.decision_at) AS at
-                    FROM chain_participants cp WHERE cp.chain_id = old_chain.id
-                      AND cp.decision_status IN ('REJECTED','EXPIRED')
-                ) rejection
-                WHERE rejection.at IS NOT NULL
-                   OR (old_chain.cancel_reason IN ('Участник отказался','Истёк срок согласования')
-                       AND NOT EXISTS (
-                           SELECT 1 FROM audit_log a WHERE a.entity_type = 'exchange_chains'
-                             AND a.entity_id = old_chain.id AND a.action_code = 'CANCELLATION_REQUEST'
-                             AND a.result = 'SUCCESS'
-                       ));
+                ) matching;
 
                 eligible_cycle := last_rejection_at IS NULL;
                 IF NOT eligible_cycle AND EXISTS (
@@ -305,7 +321,10 @@ BEGIN
                         eligible_cycle := true;
                     END IF;
                 END IF;
-                IF eligible_cycle THEN
+                -- Если новый интерес заменил замыкающее желание, путь
+                -- выдаётся только в его позиции общей очереди. В иных случаях
+                -- путь возвращает основное желание, один раз за направление.
+                IF eligible_cycle AND receiving_wish_id = closing.wish THEN
                     RETURN NEXT;
                     returned := returned + 1;
                     IF returned >= p_limit THEN RETURN; END IF;
