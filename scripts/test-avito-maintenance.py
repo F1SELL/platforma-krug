@@ -53,12 +53,21 @@ def prepare(path):
         if len(items)==4: break
     else: raise AssertionError('No four-item fixture')
     ids=','.join(str(r['id']) for r in items)
+    # Keep the incomplete ring closed to other offers until all explicit wishes exist.
     sql(f"UPDATE wishes SET status='CANCELLED' WHERE item_id IN ({ids}) AND status='ACTIVE'")
     for n,row in enumerate(items):
         sql(f"""UPDATE participants SET password_hash=(SELECT password_hash FROM participants WHERE id=4),
                 default_pickup_point_id={1 if n<2 else 2} WHERE id={row['owner_id']}""")
     due=rows("SELECT id FROM exchange_chains WHERE status='AWAITING_CONFIRMATION' AND confirmation_deadline<now() ORDER BY confirmation_deadline,id LIMIT 1")
-    assert due,'Expected a seeded expired proposal'
+    if not due:
+        # A freshly generated dataset has no overdue offers. The four control
+        # items have fixed owners and wishes and no competing prices/categories.
+        expiring=sql("SELECT propose_exchange(104,20,4,interval '1 second')")
+        assert expiring, 'Use a fresh dedicated copy with the control ring 104–107'
+        due=[{'id':int(expiring)}]
+        eventually(lambda:sql(f"SELECT confirmation_deadline<now() FROM exchange_chains WHERE id={int(expiring)}")=='t',10)
+    # No in-memory event exists for the original control pair on startup.
+    assert sql("SELECT count(*) FROM item_reservations WHERE item_id IN (101,102,103)")=='0'
     path.write_text(json.dumps({'items':items,'expired':due[0]['id']},ensure_ascii=False))
 
 
@@ -77,6 +86,7 @@ def run(path):
             AND count(*) FILTER(WHERE l.offered_item_id IN ({item_ids}))=4 ORDER BY c.id DESC LIMIT 1""")
         return candidates[0]['id'] if candidates else None
     chain=eventually(proposed)
+    eventually(lambda:sql("SELECT count(*) FROM item_reservations WHERE item_id IN (101,102)")=='2',180)
     expired=fixture['expired']
     eventually(lambda:sql(f"SELECT status='CANCELLED' AND NOT EXISTS(SELECT 1 FROM item_reservations WHERE chain_id={expired}) FROM exchange_chains WHERE id={expired}")=='t')
     print(f'PASS automatic matching without calling proposals: 4-item chain {chain}; expired proposal {expired} released',flush=True)

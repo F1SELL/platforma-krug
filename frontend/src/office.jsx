@@ -1,17 +1,17 @@
 import React,{useState} from 'react';
-import {Action,amount,date,desc,Disclosure,field,Form,Grid,label,money,named,note,number,Pager,Panel,Photos,post,positiveId,request,required,Result,rowsTime,select,Status,Upload,useData,yesNo} from './ui.jsx';
+import {Action,amount,date,desc,Disclosure,field,Form,Grid,label,money,named,note,number,Pager,Panel,Photos,pickupPointLabel,post,positiveId,request,required,Result,rowsTime,select,Status,Upload,useData,yesNo} from './ui.jsx';
 
 const claimFields=[field('reason','Краткая причина',{...required,maxLength:200}),note('description','Подробности',{maxLength:4000})];
 export function Disputes({env,focus,context}) {
   const [page,setPage]=useState(0);
   const claims=useData('/api/disputes?offset='+page*50,env.revision);
   return <>
-    {(env.has('PARTICIPANT')||env.has('OPERATOR')) && <details className="disclosure" open={context?.chainId ? true : undefined}>
+    {(env.has('PARTICIPANT')||env.has('OPERATOR')||env.has('ADMIN')) && <details className="disclosure" open={context?.chainId ? true : undefined}>
       <summary>Открыть обращение</summary>
       <Form key={context?.transferId??context?.chainId??'new'} fields={[
         number('chainId','Номер цепочки',{...positiveId,value:context?.chainId}),
         number('transferId','Номер передачи, если известен',{min:1,step:1,value:context?.transferId}),
-        select('type','Тип обращения',env.has('OPERATOR')?['CLAIM','INCIDENT']:['CLAIM'],{...required,value:env.has('OPERATOR')?'INCIDENT':'CLAIM'}),
+        select('type','Тип обращения',(env.has('OPERATOR')||env.has('ADMIN'))?['CLAIM','INCIDENT']:['CLAIM'],{...required,value:env.has('OPERATOR')&&!env.has('PARTICIPANT')?'INCIDENT':'CLAIM'}),
         ...claimFields]} button="Отправить обращение" reset
         submit={b=>post('/api/disputes',b)} after={r=>env.go('disputes',r.id,'Обращение принято')}/>
     </details>}
@@ -71,12 +71,29 @@ export function Profile({env}) {
   const profile=useData('/api/profile',env.revision);
   return <Panel title="Личные данные"><Result state={profile}>{({profile:p,history,roles})=><>
     <p>{p.email} · {roles.map(label).join(', ')}</p>
-    <Form fields={[field('fullName','Имя',{required:true,value:p.full_name,maxLength:200}),
-      field('phone','Телефон',{value:p.phone,maxLength:30}),
-      select('pickupPointId','Пункт выдачи по умолчанию',named(env.points),{as:'number',value:p.default_pickup_point_id})]}
-      button="Сохранить профиль" submit={b=>request('/api/profile','PATCH',b)} after={()=>env.changed('Профиль обновлён')}/>
+    <ProfileEditor profile={p} env={env}/>
     <h3>Изменения профиля</h3><Grid rows={history} columns={[['action_code','Действие'],rowsTime]}/>
   </>}</Result></Panel>;
+}
+
+function ProfileEditor({profile:p,env}) {
+  const [query,setQuery]=useState('');
+  const [selected,setSelected]=useState(p.default_pickup_point_id??'');
+  const search=query.trim().toLocaleLowerCase('ru');
+  const points=env.points.filter(point=>String(point.id)===String(selected)||pickupPointLabel(point).toLocaleLowerCase('ru').includes(search));
+  return <>
+    <label className="stack">Поиск пункта по городу или адресу
+      <input type="search" value={query} onChange={e=>setQuery(e.target.value)} placeholder="Название, город или улица"/>
+    </label>
+    {search&&!points.some(point=>pickupPointLabel(point).toLocaleLowerCase('ru').includes(search))&&<p className="muted">По этому запросу нет доступных пунктов выдачи.</p>}
+    <Form fields={[field('fullName','Имя',{required:true,value:p.full_name,maxLength:200}),
+      field('phone','Телефон',{value:p.phone,maxLength:30}),
+      select('pickupPointId','Пункт выдачи по умолчанию',points.map(point=>[point.id,pickupPointLabel(point)]),
+        {as:'number',value:selected,onChange:event=>setSelected(event.target.value)})]}
+      button="Сохранить профиль" submit={b=>request('/api/profile','PATCH',b)} after={()=>env.changed('Профиль обновлён')}>
+      <p className="muted">Выбранный пункт применяется к будущим обменам. Пункты уже согласованных передач сохраняются.</p>
+    </Form>
+  </>;
 }
 
 export function Accounts({env,fund=false}) {

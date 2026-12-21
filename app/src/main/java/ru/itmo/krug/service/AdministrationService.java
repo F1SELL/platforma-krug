@@ -4,6 +4,7 @@ import static ru.itmo.krug.service.ExchangeService.*;
 
 import java.util.List;
 import java.util.Map;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import ru.itmo.krug.repository.ExchangeStore;
@@ -12,7 +13,11 @@ import ru.itmo.krug.security.CurrentParticipant.Actor;
 @Service
 public class AdministrationService {
     private final ExchangeStore store;
-    public AdministrationService(ExchangeStore store) { this.store=store; }
+    private final ApplicationEventPublisher events;
+    public AdministrationService(ExchangeStore store, ApplicationEventPublisher events) {
+        this.store=store;
+        this.events=events;
+    }
     public enum Role { PARTICIPANT, OPERATOR, ARBITER, ADMIN }
     public enum Status { ACTIVE, BLOCKED }
 
@@ -34,6 +39,12 @@ public class AdministrationService {
             throw new IllegalArgumentException("Пункт выдачи недоступен");
         store.change("UPDATE @krug@.participants SET full_name=?,phone=NullIf(?,''),default_pickup_point_id=?,updated_at=now() WHERE id=?",
                 name.trim(), phone==null?null:phone.trim(),point,actor.id());
+        if (point!=null) {
+            store.rows("""
+                    SELECT id FROM @krug@.items
+                    WHERE owner_id=? AND moderation_status='APPROVED' AND availability_status='AVAILABLE'
+                    """,actor.id()).forEach(row->events.publishEvent(new MatchingRequested(((Number)row.get("id")).longValue())));
+        }
         store.audit(actor.id(),"PROFILE_UPDATED","participants",(long) actor.id(),null);
     }
 

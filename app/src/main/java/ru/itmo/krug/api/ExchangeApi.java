@@ -19,6 +19,7 @@ import org.springframework.web.bind.annotation.*;
 import ru.itmo.krug.repository.ExchangeStore;
 import ru.itmo.krug.security.CurrentParticipant;
 import ru.itmo.krug.service.ExchangeService;
+import ru.itmo.krug.service.MatchingSettings;
 
 @Validated
 @RestController
@@ -27,25 +28,31 @@ import ru.itmo.krug.service.ExchangeService;
 class ExchangeApi {
     private final ExchangeService service;
     private final CurrentParticipant participant;
-    ExchangeApi(ExchangeService service, CurrentParticipant participant) {
+    private final MatchingSettings settings;
+
+    ExchangeApi(ExchangeService service, CurrentParticipant participant, MatchingSettings settings) {
+        this.settings=settings;
         this.service=service;
         this.participant=participant;
     }
 
-    record Search(@NotNull @DecimalMin("0") @DecimalMax("9999999999.99") @Digits(integer=10,fraction=2) BigDecimal tolerance,
+    record Search(@DecimalMin("0") @DecimalMax("9999999999.99") @Digits(integer=10,fraction=2) BigDecimal tolerance,
                   @Min(2) @Max(8) Integer maxItems,
                   @Min(1) @Max(720) Integer confirmationHours) {
-        int max() { return maxItems == null ? 5 : maxItems; }
-        int hours() { return confirmationHours == null ? 24 : confirmationHours; }
+        int max(MatchingSettings defaults) { return maxItems == null ? defaults.maxItems() : maxItems; }
+        int hours(MatchingSettings defaults) { return confirmationHours == null ? defaults.confirmationHours() : confirmationHours; }
+        BigDecimal tolerance(MatchingSettings defaults) { return tolerance == null ? defaults.tolerance() : tolerance; }
     }
     record Answer(@NotNull Boolean accepted) {}
     record Proposal(Long chainId) {}
     record Cancellation(@jakarta.validation.constraints.NotBlank @jakarta.validation.constraints.Size(max=1000) String reason) {}
 
     @GetMapping
-    @Operation(summary="Список доступных пользователю цепочек")
-    List<Map<String,Object>> list(Authentication a, @RequestParam(defaultValue="0") @Min(0) int offset) {
-        return service.list(participant.get(a),offset);
+    @Operation(summary="Цепочки по разделам. pending — только ожидающие моего ответа")
+    List<Map<String,Object>> list(Authentication a, @RequestParam(defaultValue="0") @Min(0) int offset,
+                                  @RequestParam(defaultValue="all")
+                                  @jakarta.validation.constraints.Pattern(regexp="all|pending|new|active|history") String section) {
+        return service.list(participant.get(a),offset,section);
     }
 
     @GetMapping("/reminders")
@@ -61,21 +68,22 @@ class ExchangeApi {
     @PostMapping("/candidates/{itemId}")
     @Operation(summary="Обновить возможные звенья функцией refresh_exchange_candidates")
     ExchangeStore.Candidates refresh(Authentication a,@PathVariable long itemId,@Valid @RequestBody Search body) {
-        return service.refresh(participant.get(a),itemId,body.tolerance());
+        return service.refresh(participant.get(a),itemId,body.tolerance(settings));
     }
 
     @GetMapping("/cycles/{itemId}")
     @Operation(summary="Найти циклы функцией find_exchange_cycles")
     List<ExchangeStore.Cycle> cycles(Authentication a,@PathVariable long itemId,
-                                    @RequestParam(defaultValue="20") @DecimalMin("0") @Digits(integer=10,fraction=2) BigDecimal tolerance,
-                                    @RequestParam(defaultValue="5") @Min(2) @Max(8) int maxItems) {
-        return service.cycles(participant.get(a),itemId,tolerance,maxItems);
+                                    @RequestParam(required=false) @DecimalMin("0") @Digits(integer=10,fraction=2) BigDecimal tolerance,
+                                    @RequestParam(required=false) @Min(2) @Max(8) Integer maxItems) {
+        return service.cycles(participant.get(a),itemId,tolerance==null ? settings.tolerance() : tolerance,
+                maxItems==null ? settings.maxItems() : maxItems);
     }
 
     @PostMapping("/proposals/{itemId}")
     @Operation(summary="Создать предложение с резервами функцией propose_exchange")
     Proposal propose(Authentication a,@PathVariable long itemId,@Valid @RequestBody Search body) {
-        return new Proposal(service.propose(participant.get(a),itemId,body.tolerance(),body.max(),body.hours()));
+        return new Proposal(service.propose(participant.get(a),itemId,body.tolerance(settings),body.max(settings),body.hours(settings)));
     }
 
     @PostMapping("/{id}/decision")

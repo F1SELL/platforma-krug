@@ -3,14 +3,14 @@ import {createRoot} from 'react-dom/client';
 import {Catalog} from './catalog.jsx';
 import {Exchanges,Shipments,Transfers} from './exchange.jsx';
 import {Accounts,Admin,Disputes,Profile} from './office.jsx';
-import {appPath,label,Result,useData} from './ui.jsx';
+import {appPath,label,pickupPointLabel,Result,useData} from './ui.jsx';
 import {Grid2X2,Package,Repeat2,Truck,MapPin,Scale,ShieldCheck,Wallet,Settings,UserRound,LogOut,Menu,X,Plus} from 'lucide-react';
 import './style.css';
 
 const navigation=[
   ['catalog','Каталог','Найдите вещи, которые хотите получить.',null,Grid2X2,'Обмен'],
   ['mine','Мои вещи','Управляйте предложениями и желаниями.','PARTICIPANT',Package,'Обмен'],
-  ['exchanges','Цепочки','Проверяйте условия обмена и решения участников.',null,Repeat2,'Обмен'],
+  ['exchanges','Обмены','Сравнивайте вещи и следите за обменами.',null,Repeat2,'Обмен'],
   ['transfers','Передачи','Следите за вещами от приёмки до выдачи.',['PARTICIPANT','OPERATOR','ADMIN'],MapPin,'Обмен'],
   ['shipments','Рейсы','Объединяйте принятые вещи в перевозки между пунктами.',['OPERATOR','ADMIN'],Truck,'Работа платформы'],
   ['disputes','Споры','Открывайте обращения и следите за решениями.',null,Scale,'Работа платформы'],
@@ -25,7 +25,9 @@ const screens={catalog:Catalog,mine:Catalog,moderation:Catalog,exchanges:Exchang
 
 function locationState() {
   const [page,id]=location.hash.slice(1).split('/');
-  return {page:screens[page] ? page : 'catalog',focus:id && /^\d+$/.test(id) ? Number(id) : null};
+  const validSections=page==='exchanges'?['new','pending','active','history']:page==='transfers'?['mine','queue']:[];
+  return {page:screens[page] ? page : 'catalog',focus:id && /^\d+$/.test(id) ? Number(id) : null,
+    context:validSections.includes(id)?{section:id}:undefined};
 }
 function App() {
   const [location,setLocation]=useState(locationState);
@@ -45,11 +47,13 @@ function App() {
   useEffect(()=>{
     const sync=()=>setLocation(locationState());
     window.addEventListener('popstate',sync);
-    return ()=>window.removeEventListener('popstate',sync);
+    window.addEventListener('hashchange',sync);
+    return ()=>{window.removeEventListener('popstate',sync);window.removeEventListener('hashchange',sync);};
   },[]);
   const changed=(msg)=>{setMessage(msg??'');update(r=>r+1);};
   function go(page,focus=null,msg,context) {
-    history.pushState(null,'','#'+page+(focus?'/'+focus:''));
+    const destination=focus??context?.section;
+    history.pushState(null,'','#'+page+(destination?'/'+destination:''));
     setLocation({page,focus,context});
     setMenuOpen(false);
     setMessage(msg??'');
@@ -61,8 +65,8 @@ function App() {
     const usable=navigation.filter(([, , , r])=>!r||(Array.isArray(r)?r.some(has):has(r)));
     const [page,title,subtitle]=usable.find(([p])=>p===location.page)??usable[0];
     const Screen=screens[page];
-    const env={actor:user,has,categories:categories.data??[],points:points.data??[],revision,go,changed,
-      point:id=>points.data?.find(p=>p.id===id)?.name??`Пункт №${id}`};
+    const env={actor:user,has,categories:categories.data??[],points:points.data??[],revision,exchangeRevision:revision+poll,go,changed,
+      point:id=>{const point=points.data?.find(p=>p.id===id);return point?pickupPointLabel(point):'Пункт выдачи';}};
     const badges={exchanges:reminders.data?.consents,transfers:reminders.data?.pickups};
     return <div className="shell">
       <header className="sidebar">
@@ -75,12 +79,14 @@ function App() {
           <nav aria-label="Разделы" id="sections-nav">
             {[...new Set(usable.map(entry=>entry[5]))].map(group=><div className="nav-group" key={group}>
               <h2>{group}</h2>
-              {usable.filter(entry=>entry[5]===group).map(([p,t,,,Icon])=>
-                <a aria-current={p===page?'page':undefined} href={'#'+p} key={p}
-                  onClick={event=>{event.preventDefault();go(p);}}>
+              {usable.filter(entry=>entry[5]===group).map(([p,t,,,Icon])=>{
+                const section=p==='exchanges'&&badges[p]?'pending':p==='transfers'&&has('PARTICIPANT')&&badges[p]?'mine':undefined;
+                return <a aria-current={p===page?'page':undefined} href={'#'+p+(section?'/'+section:'')} key={p}
+                  onClick={event=>{event.preventDefault();go(p,null,null,section?{section}:undefined);}}>
                   <Icon size={19} strokeWidth={1.8} aria-hidden="true"/><span>{t}</span>
                   {Boolean(badges[p]) && <span className="nav-counter" aria-label="Ожидает действий">{badges[p]}</span>}
-                </a>)}
+                </a>;
+              })}
             </div>)}
           </nav>
           <div className="sidebar-foot">

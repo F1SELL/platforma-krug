@@ -455,7 +455,7 @@
         <mxCell id="wishes:2" value="category_id" style="html=1;fontFamily=Arial;fontColor=#25333b;whiteSpace=wrap;align=left;spacingLeft=10;fontSize=12;fillColor=#ffffff;strokeColor=#c3cdd2;" vertex="1" parent="wishes">
           <mxGeometry x="0" y="80" width="376" height="24" as="geometry" />
         </mxCell>
-        <mxCell id="wishes:2-type" value="integer  ·  FK" style="html=1;fontFamily=Arial;fontColor=#25333b;whiteSpace=wrap;text;strokeColor=none;fillColor=none;align=left;connectable=0;align=right;spacingRight=10;fontSize=11;fontColor=#4a5d66;" vertex="1" parent="wishes:2">
+        <mxCell id="wishes:2-type" value="integer  ·  FK NULL" style="html=1;fontFamily=Arial;fontColor=#25333b;whiteSpace=wrap;text;strokeColor=none;fillColor=none;align=left;connectable=0;align=right;spacingRight=10;fontSize=11;fontColor=#4a5d66;" vertex="1" parent="wishes:2">
           <mxGeometry x="176" y="0" width="200" height="24" as="geometry" />
         </mxCell>
         <mxCell id="wishes:3" value="target_item_id" style="html=1;fontFamily=Arial;fontColor=#25333b;whiteSpace=wrap;align=left;spacingLeft=10;fontSize=12;fillColor=#ffffff;strokeColor=#c3cdd2;" vertex="1" parent="wishes">
@@ -1578,7 +1578,7 @@
           </mxCell>
         </object>
         <object id="fk-9" label="" tooltip="wishes.category_id → categories.id">
-          <mxCell edge="1" source="wishes:2" target="categories:0" parent="1" style="noEdgeStyle=1;orthogonal=1;rounded=0;html=1;startFill=0;endFill=0;startSize=5;endSize=5;startArrow=ERzeroToMany;endArrow=ERmandOne;strokeColor=#37689b;strokeWidth=1.5;jumpStyle=arc;jumpSize=8;exitX=1;exitY=0.3333333333333333;exitPerimeter=0;entryX=1;entryY=0.6666666666666666;entryPerimeter=0;">
+          <mxCell edge="1" source="wishes:2" target="categories:0" parent="1" style="noEdgeStyle=1;orthogonal=1;rounded=0;html=1;startFill=0;endFill=0;startSize=5;endSize=5;startArrow=ERzeroToMany;endArrow=ERzeroToOne;strokeColor=#37689b;strokeWidth=1.5;jumpStyle=arc;jumpSize=8;exitX=1;exitY=0.3333333333333333;exitPerimeter=0;entryX=1;entryY=0.6666666666666666;entryPerimeter=0;">
             <mxGeometry relative="1" as="geometry">
               <Array as="points">
                 <mxPoint x="1064" y="912" />
@@ -2286,7 +2286,7 @@
         <mxCell id="wishes:2" value="category_id" style="html=1;fontFamily=Arial;fontColor=#25333b;whiteSpace=wrap;align=left;spacingLeft=10;fontSize=12;fillColor=#ffffff;strokeColor=#c3cdd2;" vertex="1" parent="wishes">
           <mxGeometry x="0" y="80" width="376" height="24" as="geometry" />
         </mxCell>
-        <mxCell id="wishes:2-type" value="integer  ·  FK" style="html=1;fontFamily=Arial;fontColor=#25333b;whiteSpace=wrap;text;strokeColor=none;fillColor=none;align=left;connectable=0;align=right;spacingRight=10;fontSize=11;fontColor=#4a5d66;" vertex="1" parent="wishes:2">
+        <mxCell id="wishes:2-type" value="integer  ·  FK NULL" style="html=1;fontFamily=Arial;fontColor=#25333b;whiteSpace=wrap;text;strokeColor=none;fillColor=none;align=left;connectable=0;align=right;spacingRight=10;fontSize=11;fontColor=#4a5d66;" vertex="1" parent="wishes:2">
           <mxGeometry x="176" y="0" width="200" height="24" as="geometry" />
         </mxCell>
         <mxCell id="wishes:3" value="target_item_id" style="html=1;fontFamily=Arial;fontColor=#25333b;whiteSpace=wrap;align=left;spacingLeft=10;fontSize=12;fillColor=#ffffff;strokeColor=#c3cdd2;" vertex="1" parent="wishes">
@@ -2424,7 +2424,7 @@
           </mxCell>
         </object>
         <object id="fk-9" label="" tooltip="wishes.category_id → categories.id">
-          <mxCell edge="1" source="wishes:2" target="categories:0" parent="1" style="noEdgeStyle=1;orthogonal=1;rounded=0;html=1;startFill=0;endFill=0;startSize=5;endSize=5;startArrow=ERzeroToMany;endArrow=ERmandOne;strokeColor=#37689b;strokeWidth=1.5;jumpStyle=arc;jumpSize=8;exitX=1;exitY=0.3333333333333333;exitPerimeter=0;entryX=1;entryY=0.6666666666666666;entryPerimeter=0;">
+          <mxCell edge="1" source="wishes:2" target="categories:0" parent="1" style="noEdgeStyle=1;orthogonal=1;rounded=0;html=1;startFill=0;endFill=0;startSize=5;endSize=5;startArrow=ERzeroToMany;endArrow=ERzeroToOne;strokeColor=#37689b;strokeWidth=1.5;jumpStyle=arc;jumpSize=8;exitX=1;exitY=0.3333333333333333;exitPerimeter=0;entryX=1;entryY=0.6666666666666666;entryPerimeter=0;">
             <mxGeometry relative="1" as="geometry">
               <Array as="points">
                 <mxPoint x="1624" y="888" />
@@ -2553,7 +2553,7 @@
         <mxCell id="wishes:2" value="category_id" style="html=1;fontFamily=Arial;fontColor=#25333b;whiteSpace=wrap;align=left;spacingLeft=10;fontSize=12;fillColor=#ffffff;strokeColor=#c3cdd2;" vertex="1" parent="wishes">
           <mxGeometry x="0" y="80" width="376" height="24" as="geometry" />
         </mxCell>
-        <mxCell id="wishes:2-type" value="integer  ·  FK" style="html=1;fontFamily=Arial;fontColor=#25333b;whiteSpace=wrap;text;strokeColor=none;fillColor=none;align=left;connectable=0;align=right;spacingRight=10;fontSize=11;fontColor=#4a5d66;" vertex="1" parent="wishes:2">
+        <mxCell id="wishes:2-type" value="integer  ·  FK NULL" style="html=1;fontFamily=Arial;fontColor=#25333b;whiteSpace=wrap;text;strokeColor=none;fillColor=none;align=left;connectable=0;align=right;spacingRight=10;fontSize=11;fontColor=#4a5d66;" vertex="1" parent="wishes:2">
           <mxGeometry x="176" y="0" width="200" height="24" as="geometry" />
         </mxCell>
         <mxCell id="wishes:3" value="target_item_id" style="html=1;fontFamily=Arial;fontColor=#25333b;whiteSpace=wrap;align=left;spacingLeft=10;fontSize=12;fillColor=#ffffff;strokeColor=#c3cdd2;" vertex="1" parent="wishes">

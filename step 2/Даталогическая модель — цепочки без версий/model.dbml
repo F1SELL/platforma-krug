@@ -90,16 +90,16 @@ Table items {
 Table wishes {
   id bigint [pk, increment]
   item_id bigint [not null, note: 'Какую вещь участник предлагает взамен.']
-  category_id integer [not null]
+  category_id integer [note: 'NULL только для системного маркера свободного выбора.']
   target_item_id bigint [note: 'Необязательная цель на конкретный экземпляр. Категория должна совпадать.']
-  desired_condition varchar(30)
+  desired_condition varchar(30) [note: 'Мягкое предпочтение, совпадение повышает приоритет.']
   min_value numeric(12,2)
   max_value numeric(12,2)
   city varchar(120)
   accepts_points boolean [not null, default: false]
   status varchar(30) [not null]
   created_at timestamptz [not null, default: `CURRENT_TIMESTAMP`, note: 'Дата постановки желания в очередь.']
-  Note: 'Альтернативное желание к выставленной вещи. При равенстве условий подбора очередь определяется по created_at и id.'
+  Note: 'При category_id NULL все условия и цель пусты, accepts_points=false. Частичный уникальный индекс wishes_active_open_marker_uq допускает один ACTIVE маркер на item_id. При активном явном желании маркер не участвует. Среди явных приоритет совпадающего состояния, затем created_at и id.'
 }
 
 Table possible_links {
@@ -110,7 +110,7 @@ Table possible_links {
     (wish_id, desired_item_id) [unique]
     (id, desired_item_id) [unique]
   }
-  Note: 'Одно направленное совпадение между желанием и конкретной вещью. Предлагаемая вещь берётся из wishes.item_id.'
+  Note: 'Одно направленное совпадение между желанием и конкретной вещью. Предлагаемая вещь берётся из wishes.item_id. Звено с системным маркером сохраняется только при выборе цикла.'
 }
 
 Table exchange_chains {

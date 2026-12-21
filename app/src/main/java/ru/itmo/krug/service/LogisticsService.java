@@ -32,17 +32,38 @@ public class LogisticsService {
     public record PickupCode(String code, OffsetDateTime expiresAt) {}
     public record HandoverResult(boolean accepted, Long disputeId, String message) {}
 
-    public List<Map<String,Object>> queue(Actor actor,Integer point,String status,int offset) {
+    private static final String TRANSFER_VIEW = """
+            SELECT t.id,t.chain_id,t.item_id,t.sender_id,t.recipient_id,i.title,
+                t.source_pickup_point_id,t.destination_pickup_point_id,t.shipment_id,t.delivery_status,
+                t.final_outcome,t.return_required,t.handover_result,t.received_at,t.storage_fee_due,
+                t.storage_charged_until,t.code_expires_at,t.discrepancy_percent,c.collection_deadline,c.claim_deadline,
+                c.status AS chain_status,
+                EXISTS(SELECT 1 FROM @krug@.disputes d WHERE d.chain_id=c.id AND d.status IN ('OPEN','IN_REVIEW')) AS chain_has_open_disputes,
+                p.name AS destination,
+                concat_ws(', ',s.name,s.city,s.address) AS source_label,
+                concat_ws(', ',p.name,p.city,p.address) AS destination_label,
+                (SELECT id FROM @krug@.photos WHERE item_id=i.id ORDER BY size_bytes>100 DESC,id LIMIT 1) AS photo_id,
+                EXISTS(SELECT 1 FROM @krug@.link_intake_records l WHERE l.transfer_id=t.id AND l.outcome='ACCEPTED') AS intake_accepted,
+                (t.delivery_status='READY_FOR_PICKUP' AND c.cancel_reason IS NULL
+                    AND NOT EXISTS(SELECT 1 FROM @krug@.transfers other WHERE other.chain_id=c.id
+                                   AND other.delivery_status NOT IN ('READY_FOR_PICKUP','RECEIVED'))
+                    AND NOT EXISTS(SELECT 1 FROM @krug@.disputes d WHERE d.chain_id=c.id AND d.status IN ('OPEN','IN_REVIEW')))
+                    AS can_pickup
+            FROM @krug@.transfers t
+            JOIN @krug@.exchange_chains c ON c.id=t.chain_id
+            JOIN @krug@.items i ON i.id=t.item_id
+            JOIN @krug@.pickup_points p ON p.id=t.destination_pickup_point_id
+            JOIN @krug@.pickup_points s ON s.id=t.source_pickup_point_id
+            """;
+
+    public List<Map<String,Object>> queue(Actor actor,Integer point,String status,int offset,boolean mine) {
         actor.require("PARTICIPANT","OPERATOR","ADMIN");
-        return store.rows("""
-                SELECT t.id,t.chain_id,t.item_id,i.title,t.source_pickup_point_id,t.destination_pickup_point_id,
-                t.shipment_id,t.delivery_status,t.final_outcome,t.return_required,p.name AS destination,
-                EXISTS(SELECT 1 FROM @krug@.link_intake_records l WHERE l.transfer_id=t.id AND l.outcome='ACCEPTED') AS intake_accepted
-                FROM @krug@.transfers t JOIN @krug@.items i ON i.id=t.item_id JOIN @krug@.pickup_points p ON p.id=t.destination_pickup_point_id
+        boolean staffQueue=!mine && (actor.has("OPERATOR") || actor.has("ADMIN"));
+        return store.rows(TRANSFER_VIEW + """
                 WHERE (? OR t.sender_id=? OR t.recipient_id=?)
                 AND (?::integer IS NULL OR t.destination_pickup_point_id=? OR t.source_pickup_point_id=?)
                 AND (?::text IS NULL OR t.delivery_status=?) ORDER BY t.id DESC LIMIT 50 OFFSET ?
-                """,actor.has("OPERATOR") || actor.has("ADMIN"),actor.id(),actor.id(),point,point,point,status,status,offset);
+                """,staffQueue,actor.id(),actor.id(),point,point,point,status,status,offset);
     }
 
     @Transactional
@@ -68,9 +89,9 @@ public class LogisticsService {
     }
 
     public Map<String,Object> details(Actor actor,long transferId) {
-        Map<String,Object> transfer=find(transferId);
+        Map<String,Object> transfer=store.row(TRANSFER_VIEW+" WHERE t.id=?",transferId)
+                .orElseThrow(ExchangeService::missing);
         exchanges.requireAccess(actor,num(transfer,"chain_id"));
-        transfer.remove("delivery_code_hash");
         return Map.of("transfer", transfer,"acts",store.rows("""
                 SELECT id,operator_id,outcome,observed_condition,note,inspected_at
                 FROM @krug@.link_intake_records WHERE transfer_id=? ORDER BY inspected_at DESC,id DESC

@@ -19,6 +19,10 @@ COUNTS = """
 SELECT 'Участники' AS "Набор", count(*) AS "Записей" FROM participants
 UNION ALL SELECT 'Вещи', count(*) FROM items
 UNION ALL SELECT 'Желания', count(*) FROM wishes
+UNION ALL SELECT 'Активные желания на вещь', count(*) FROM wishes WHERE status='ACTIVE' AND target_item_id IS NOT NULL
+UNION ALL SELECT 'Активные желания по категории', count(*) FROM wishes WHERE status='ACTIVE' AND target_item_id IS NULL AND category_id IS NOT NULL
+UNION ALL SELECT 'Открыты к предложениям', count(*) FROM wishes w WHERE status='ACTIVE' AND category_id IS NULL
+  AND NOT EXISTS (SELECT 1 FROM wishes e WHERE e.item_id=w.item_id AND e.category_id IS NOT NULL AND e.status='ACTIVE')
 UNION ALL SELECT 'Возможные звенья', count(*) FROM possible_links
 UNION ALL SELECT 'Цепочки', count(*) FROM exchange_chains
 UNION ALL SELECT 'Действующие резервы', count(*) FROM item_reservations
@@ -39,9 +43,9 @@ QUERIES = {
           AND moderation_status='APPROVED' AND availability_status='AVAILABLE'
         ORDER BY exchange_value,id LIMIT 25
     """,
-    'UC-01 · Очередь желаний на вещь 1009': """
+    'UC-01 · Очередь желаний на контрольную вещь 102': """
         SELECT id,item_id,created_at FROM wishes
-        WHERE status='ACTIVE' AND target_item_id=1009
+        WHERE status='ACTIVE' AND target_item_id=102
         ORDER BY created_at,id LIMIT 20
     """,
     'UC-02 · Очередь выдачи пункта': """

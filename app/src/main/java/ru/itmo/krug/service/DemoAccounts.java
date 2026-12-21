@@ -26,9 +26,13 @@ class DemoAccounts implements ApplicationRunner {
     public void run(ApplicationArguments args) {
         if (password.length() < 12) throw new IllegalStateException("Демонстрационный пароль должен содержать минимум 12 символов");
         jdbc.update("""
-                UPDATE @krug@.participants SET password_hash=?
-                WHERE id BETWEEN 1 AND 11 AND email=('demo-' || id || '@example.test')
-                AND password_hash='seed-no-login'
+                UPDATE @krug@.participants u SET password_hash=?
+                WHERE u.email=('demo-' || u.id || '@example.test') AND u.password_hash='seed-no-login'
+                AND (u.id BETWEEN 1 AND 11 OR (u.id BETWEEN 12 AND 26 AND EXISTS (
+                    SELECT 1 FROM @krug@.items i JOIN @krug@.photos p ON p.item_id=i.id
+                    WHERE i.owner_id=u.id AND (i.id BETWEEN 1010 AND 1019 OR i.id BETWEEN 1029 AND 1033)
+                      AND p.file_name LIKE 'demo-catalog-%'
+                )))
                 """, encoder.encode(password));
     }
 }

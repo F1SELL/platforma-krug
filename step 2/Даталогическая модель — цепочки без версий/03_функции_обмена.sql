@@ -15,35 +15,68 @@ BEGIN
 END;
 $$;
 
--- NULL в p_item_id означает весь каталог. Стрелка идёт от предлагаемой
--- вещи к той, которую получит её владелец.
+-- Стрелка идёт от предлагаемой вещи к той, которую получит её владелец.
+-- Для конкретной вещи читаем только соседей в пределах допуска. NULL оставляет
+-- прежнюю диагностическую выборку явных желаний (без всех пар свободных вещей).
 CREATE OR REPLACE FUNCTION krug_live_exchange_edges(p_tolerance numeric, p_item_id bigint)
 RETURNS TABLE (
     wish_id bigint, wish_created_at timestamptz,
     offered_item_id bigint, desired_item_id bigint,
     offered_owner_id integer, desired_owner_id integer
 ) LANGUAGE sql STABLE AS $$
+    WITH candidates AS (
+        -- Исходящие звенья: от выбранной вещи к сопоставимым экземплярам.
+        SELECT w.id AS wish_id, offered.id AS offered_id, desired.id AS desired_id
+        FROM items offered
+        JOIN wishes w ON w.item_id = offered.id AND w.status = 'ACTIVE'
+        JOIN items desired ON desired.exchange_value BETWEEN offered.exchange_value - p_tolerance
+                                                        AND offered.exchange_value + p_tolerance
+            AND (w.category_id IS NULL OR desired.category_id = w.category_id)
+            AND (w.target_item_id IS NULL OR desired.id = w.target_item_id)
+        WHERE offered.id = p_item_id
+          AND desired.availability_status = 'AVAILABLE' AND desired.moderation_status = 'APPROVED'
+        UNION ALL
+        -- Входящие звенья: желания владельцев сопоставимых экземпляров.
+        SELECT w.id, offered.id, desired.id
+        FROM items desired
+        JOIN items offered ON offered.exchange_value BETWEEN desired.exchange_value - p_tolerance
+                                                        AND desired.exchange_value + p_tolerance
+        JOIN wishes w ON w.item_id = offered.id AND w.status = 'ACTIVE'
+            AND (w.category_id IS NULL OR desired.category_id = w.category_id)
+            AND (w.target_item_id IS NULL OR desired.id = w.target_item_id)
+        WHERE desired.id = p_item_id AND offered.id <> p_item_id
+          AND offered.availability_status = 'AVAILABLE' AND offered.moderation_status = 'APPROVED'
+        UNION ALL
+        SELECT w.id, offered.id, desired.id
+        FROM wishes w
+        JOIN items offered ON offered.id = w.item_id
+        JOIN items desired ON desired.category_id = w.category_id
+            AND desired.exchange_value BETWEEN offered.exchange_value - p_tolerance
+                                           AND offered.exchange_value + p_tolerance
+            AND (w.target_item_id IS NULL OR desired.id = w.target_item_id)
+        WHERE p_item_id IS NULL AND w.status = 'ACTIVE' AND w.category_id IS NOT NULL
+          AND desired.availability_status = 'AVAILABLE' AND desired.moderation_status = 'APPROVED'
+    )
     SELECT w.id, w.created_at, offered.id, desired.id, offered.owner_id, desired.owner_id
-    FROM wishes w
-    JOIN items offered ON offered.id = w.item_id
-    JOIN items desired ON desired.category_id = w.category_id
-       AND desired.exchange_value BETWEEN offered.exchange_value - p_tolerance
-                                      AND offered.exchange_value + p_tolerance
+    FROM candidates c
+    JOIN wishes w ON w.id = c.wish_id
+    JOIN items offered ON offered.id = c.offered_id
+    JOIN items desired ON desired.id = c.desired_id
     JOIN participants op ON op.id = offered.owner_id AND op.status = 'ACTIVE' AND op.email_verified
     JOIN participants dp ON dp.id = desired.owner_id AND dp.status = 'ACTIVE' AND dp.email_verified
-    JOIN categories category ON category.id = w.category_id AND category.is_active
+    LEFT JOIN categories category ON category.id = w.category_id
     LEFT JOIN pickup_points point ON point.id = dp.default_pickup_point_id AND point.status = 'ACTIVE'
-    WHERE w.status = 'ACTIVE'
-      AND offered.id <> desired.id
-      AND offered.owner_id <> desired.owner_id
+    WHERE offered.id <> desired.id AND offered.owner_id <> desired.owner_id
       AND offered.moderation_status = 'APPROVED' AND desired.moderation_status = 'APPROVED'
       AND offered.availability_status = 'AVAILABLE' AND desired.availability_status = 'AVAILABLE'
-      AND (p_item_id IS NULL OR p_item_id IN (offered.id, desired.id))
-      AND (w.target_item_id IS NULL OR w.target_item_id = desired.id)
-      AND (w.desired_condition IS NULL OR w.desired_condition = desired.condition)
+      AND (w.category_id IS NULL OR category.is_active)
+      AND (w.category_id IS NOT NULL OR NOT EXISTS (
+          SELECT 1 FROM wishes explicit_wish
+          WHERE explicit_wish.item_id = offered.id AND explicit_wish.status = 'ACTIVE' AND explicit_wish.category_id IS NOT NULL
+      ))
       AND (w.min_value IS NULL OR desired.exchange_value >= w.min_value)
       AND (w.max_value IS NULL OR desired.exchange_value <= w.max_value)
-      AND (w.city IS NULL OR lower(btrim(w.city)) = lower(btrim(point.city)))
+      AND (nullif(btrim(w.city),'') IS NULL OR lower(btrim(w.city)) = lower(btrim(point.city)))
       AND NOT EXISTS (
           SELECT 1 FROM item_reservations ir WHERE ir.item_id IN (offered.id, desired.id)
       );
@@ -64,6 +97,7 @@ BEGIN
     inserted AS (
         INSERT INTO possible_links (wish_id, desired_item_id)
         SELECT e.wish_id, e.desired_item_id FROM edges e
+        JOIN wishes w ON w.id = e.wish_id AND w.category_id IS NOT NULL
         ORDER BY e.wish_id, e.desired_item_id
         ON CONFLICT (wish_id, desired_item_id) DO NOTHING
         RETURNING 1
@@ -75,9 +109,8 @@ BEGIN
 END;
 $$;
 
--- Search by incoming wish priority. Reverse reachability prunes branches
--- that cannot close within the remaining depth. DFS emits paths in item-ID
--- order without materializing every simple path in a dense component.
+-- Поиск от выбранной вещи. Входящие желания фиксируют приоритет замыкания,
+-- а DFS хранит только соседей текущего пути и не материализует граф каталога.
 CREATE OR REPLACE FUNCTION krug_search_cycles(
     p_item_id bigint, p_tolerance numeric, p_max_items integer,
     p_limit integer, p_for_proposal boolean
@@ -85,10 +118,13 @@ CREATE OR REPLACE FUNCTION krug_search_cycles(
 LANGUAGE plpgsql STABLE AS $$
 DECLARE
     start_owner integer;
-    forward_edges jsonb;
-    reverse_edges jsonb;
-    distance_to_target jsonb;
     closing record;
+    frontier bigint[];
+    reached bigint[];
+    distance_to_target jsonb;
+    distances jsonb;
+    hops integer;
+    branches jsonb[];
     branch jsonb;
     edge jsonb;
     path_items bigint[];
@@ -99,12 +135,11 @@ DECLARE
     current_item bigint;
     next_item bigint;
     next_owner integer;
-    next_wish bigint;
     returned integer := 0;
     steps integer := 0;
 BEGIN
     PERFORM krug_check_search_limits(p_tolerance, p_max_items);
-    SELECT owner_id INTO start_owner FROM items WHERE id=p_item_id;
+    SELECT owner_id INTO start_owner FROM items WHERE id = p_item_id;
     IF NOT FOUND THEN
         RAISE EXCEPTION USING ERRCODE='22023', MESSAGE='Нужен идентификатор существующей вещи';
     END IF;
@@ -112,113 +147,160 @@ BEGIN
         RAISE EXCEPTION USING ERRCODE='22023', MESSAGE='Размер выборки циклов должен быть от 1 до 100';
     END IF;
 
-    WITH edges AS MATERIALIZED (
-        SELECT DISTINCT ON (e.offered_item_id,e.desired_item_id) e.*
-        FROM krug_live_exchange_edges(p_tolerance,NULL) e
-        WHERE NOT p_for_proposal OR (
-            EXISTS(SELECT 1 FROM participants p JOIN pickup_points pt ON pt.id=p.default_pickup_point_id
-                   WHERE p.id=e.offered_owner_id AND pt.status='ACTIVE')
-            AND EXISTS(SELECT 1 FROM participants p JOIN pickup_points pt ON pt.id=p.default_pickup_point_id
-                   WHERE p.id=e.desired_owner_id AND pt.status='ACTIVE')
-        )
-        ORDER BY e.offered_item_id,e.desired_item_id,e.wish_created_at,e.wish_id
-    ), outbound AS (
-        SELECT offered_item_id AS node,
-               jsonb_agg(jsonb_build_object('dst',desired_item_id,'owner',desired_owner_id,'wish',wish_id)
-                         ORDER BY desired_item_id) AS links
-        FROM edges GROUP BY offered_item_id
-    ), inbound AS (
-        SELECT desired_item_id AS node,
-               jsonb_agg(jsonb_build_object('src',offered_item_id,'wish',wish_id,'at',wish_created_at)) AS links
-        FROM edges GROUP BY desired_item_id
-    )
-    SELECT (SELECT jsonb_object_agg(node,links) FROM outbound),
-           (SELECT jsonb_object_agg(node,links) FROM inbound)
-    INTO forward_edges,reverse_edges;
-
-    IF forward_edges->p_item_id::text IS NULL OR reverse_edges->p_item_id::text IS NULL THEN
+    IF NOT EXISTS (SELECT 1 FROM krug_live_exchange_edges(p_tolerance,p_item_id) e
+                   WHERE e.offered_item_id = p_item_id) THEN
         RETURN;
     END IF;
 
-    -- Each closing edge fixes the receiving wish. We search the oldest
-    -- eligible closing wishes first, even when shorter cycles also exist.
+    -- Явное желание на стартовую вещь важнее свободного выбора. Совпадение
+    -- указанного состояния повышает приоритет, затем действует очередь желаний.
     FOR closing IN
-        SELECT c.* FROM jsonb_to_recordset(reverse_edges->p_item_id::text)
-             AS c(src bigint,wish bigint,at timestamptz)
-        ORDER BY c.at,c.wish
+        SELECT e.offered_item_id AS src, e.offered_owner_id AS owner,
+               e.wish_id AS wish, e.wish_created_at AS at, offered.exchange_value AS value
+        FROM krug_live_exchange_edges(p_tolerance,p_item_id) e
+        JOIN wishes w ON w.id = e.wish_id
+        JOIN items offered ON offered.id = e.offered_item_id
+        JOIN items desired ON desired.id = e.desired_item_id
+        WHERE e.desired_item_id = p_item_id AND (NOT p_for_proposal OR (
+            EXISTS (SELECT 1 FROM participants p JOIN pickup_points pt ON pt.id = p.default_pickup_point_id
+                    WHERE p.id = e.offered_owner_id AND pt.status = 'ACTIVE')
+            AND EXISTS (SELECT 1 FROM participants p JOIN pickup_points pt ON pt.id = p.default_pickup_point_id
+                        WHERE p.id = e.desired_owner_id AND pt.status = 'ACTIVE')
+        ))
+        ORDER BY (w.category_id IS NULL),
+                 (w.desired_condition IS NOT DISTINCT FROM desired.condition) DESC,
+                 e.wish_created_at, e.wish_id
     LOOP
-        WITH RECURSIVE reach(node,hops) AS (
-            SELECT closing.src::bigint,0
-            UNION
-            SELECT (incoming.value->>'src')::bigint,reach.hops+1
-            FROM reach
-            CROSS JOIN LATERAL jsonb_array_elements(coalesce(reverse_edges->reach.node::text,'[]'::jsonb)) incoming
-            WHERE reach.hops<p_max_items-1
-        ), nearest AS (
-            SELECT node,min(hops) AS hops FROM reach GROUP BY node
-        )
-        SELECT jsonb_object_agg(node,hops) INTO distance_to_target FROM nearest;
-
+        -- Обратная достижимость до замыкающей вещи. Через EXISTS ищем только
+        -- новые вершины, одного предшественника не сохраняем несколько раз.
+        -- Это необходимое условие достижимости: точные условия желания,
+        -- состояние владельцев и уникальность владельца в пути проверяет DFS.
+        -- Даже плотный слой свободных вещей хранится массивом вершин.
+        frontier := ARRAY[closing.src]::bigint[];
+        reached := frontier;
+        distance_to_target := jsonb_build_object(closing.src::text,0);
+        FOR hops IN 1..p_max_items-1 LOOP
+            SELECT coalesce(array_agg(offered.id),ARRAY[]::bigint[])
+            INTO frontier
+            FROM items offered
+            WHERE offered.id <> ALL(reached)
+              AND offered.moderation_status = 'APPROVED' AND offered.availability_status = 'AVAILABLE'
+              AND offered.exchange_value BETWEEN closing.value - p_tolerance * hops
+                                             AND closing.value + p_tolerance * hops
+              AND NOT EXISTS (SELECT 1 FROM item_reservations ir WHERE ir.item_id = offered.id)
+              AND EXISTS (
+                  SELECT 1 FROM wishes w
+                  WHERE w.item_id = offered.id AND w.status = 'ACTIVE'
+                    AND (w.category_id IS NOT NULL OR NOT EXISTS (
+                        SELECT 1 FROM wishes explicit_wish WHERE explicit_wish.item_id = offered.id
+                          AND explicit_wish.status = 'ACTIVE' AND explicit_wish.category_id IS NOT NULL
+                    ))
+                    AND EXISTS (
+                        SELECT 1 FROM items desired
+                        WHERE desired.id = ANY(frontier) AND desired.owner_id <> offered.owner_id
+                          AND desired.exchange_value BETWEEN offered.exchange_value - p_tolerance
+                                                         AND offered.exchange_value + p_tolerance
+                          AND (w.category_id IS NULL OR desired.category_id = w.category_id)
+                          AND (w.target_item_id IS NULL OR desired.id = w.target_item_id)
+                          AND (w.min_value IS NULL OR desired.exchange_value >= w.min_value)
+                          AND (w.max_value IS NULL OR desired.exchange_value <= w.max_value)
+                    )
+              );
+            EXIT WHEN cardinality(frontier) = 0;
+            SELECT jsonb_object_agg(node,hops) INTO distances FROM unnest(frontier) AS f(node);
+            distance_to_target := distance_to_target || distances;
+            reached := reached || frontier;
+        END LOOP;
         IF distance_to_target->p_item_id::text IS NULL THEN CONTINUE; END IF;
+
         path_items := ARRAY[p_item_id];
         path_owners := ARRAY[start_owner];
         path_wishes := ARRAY[]::bigint[];
+        branches := ARRAY[NULL::jsonb];
         next_edges := ARRAY[0];
 
-        WHILE cardinality(path_items)>0 LOOP
-            steps := steps+1;
-            IF steps>250000 THEN
+        WHILE cardinality(path_items) > 0 LOOP
+            steps := steps + 1;
+            IF steps > 250000 THEN
                 RAISE EXCEPTION USING ERRCODE='22023',
                     MESSAGE='Слишком много вариантов обмена. Уменьшите допуск по оценке или максимальное число вещей';
             END IF;
             depth := cardinality(path_items);
             current_item := path_items[depth];
 
-            IF current_item=closing.src THEN
+            IF current_item = closing.src THEN
                 item_ids := path_items;
                 wish_ids := path_wishes || closing.wish;
                 receiving_wish_id := closing.wish;
                 receiving_wish_at := closing.at;
-                IF NOT p_for_proposal OR NOT EXISTS (
-                    SELECT 1 FROM exchange_chains old_chain
-                    JOIN chain_links cl ON cl.chain_id=old_chain.id
-                    JOIN possible_links pl ON pl.id=cl.possible_link_id
-                    WHERE old_chain.status='CANCELLED'
-                      AND old_chain.cancel_reason IN ('Участник отказался','Истёк срок согласования')
+                -- Сравнение множества направленных пар не зависит от того,
+                -- какая вещь стала стартом цикла. Другие желания на те же вещи
+                -- могут дать новое предложение; не отбрасываем их заранее.
+                IF NOT EXISTS (
+                    SELECT 1 FROM possible_links closing_link
+                    JOIN chain_links old_cl ON old_cl.possible_link_id = closing_link.id
+                    JOIN exchange_chains old_chain ON old_chain.id = old_cl.chain_id
+                    JOIN chain_links cl ON cl.chain_id = old_chain.id
+                    JOIN possible_links pl ON pl.id = cl.possible_link_id
+                    WHERE closing_link.wish_id = closing.wish AND closing_link.desired_item_id = p_item_id
+                      AND old_chain.status = 'CANCELLED'
+                      AND (old_chain.cancel_reason IN ('Участник отказался','Истёк срок согласования') OR EXISTS (
+                          SELECT 1 FROM chain_participants cp WHERE cp.chain_id = old_chain.id
+                            AND cp.decision_status IN ('REJECTED','EXPIRED')
+                      ))
                     GROUP BY old_chain.id
-                    HAVING count(*)=depth AND count(*) FILTER (
-                        WHERE pl.desired_item_id=item_ids[
-                            1+array_position(wish_ids,pl.wish_id)%depth
-                        ]
-                    )=count(*)
+                    HAVING count(*) = depth AND count(*) FILTER (
+                        WHERE pl.desired_item_id = item_ids[1 + array_position(wish_ids,pl.wish_id) % depth]
+                    ) = count(*)
                 ) THEN
                     RETURN NEXT;
-                    returned := returned+1;
-                    IF returned>=p_limit THEN RETURN; END IF;
+                    returned := returned + 1;
+                    IF returned >= p_limit THEN RETURN; END IF;
                 END IF;
-            ELSE
-                branch := forward_edges->current_item::text;
-                IF depth<p_max_items AND next_edges[depth]<coalesce(jsonb_array_length(branch),0) THEN
+            ELSIF depth < p_max_items THEN
+                IF branches[depth] IS NULL THEN
+                    -- В оставшихся переходах необходимо успеть дойти до
+                    -- замыкающей вещи. Не допускаем повторов вещи и владельца.
+                    SELECT coalesce(jsonb_agg(jsonb_build_object('dst',e.desired_item_id,
+                            'owner',e.desired_owner_id,'wish',e.wish_id)
+                        ORDER BY (w.category_id IS NULL),
+                            (w.desired_condition IS NOT DISTINCT FROM desired.condition) DESC,
+                            e.wish_created_at,e.wish_id,
+                            (e.desired_item_id = closing.src) DESC,e.desired_item_id), '[]'::jsonb)
+                    INTO branch
+                    FROM krug_live_exchange_edges(p_tolerance,current_item) e
+                    JOIN wishes w ON w.id = e.wish_id
+                    JOIN items desired ON desired.id = e.desired_item_id
+                    WHERE e.offered_item_id = current_item
+                      AND e.desired_item_id <> ALL(path_items) AND e.desired_owner_id <> ALL(path_owners)
+                      AND (e.desired_owner_id <> closing.owner OR e.desired_item_id = closing.src)
+                      AND (depth + 1 < p_max_items OR e.desired_item_id = closing.src)
+                      AND (distance_to_target->>e.desired_item_id::text)::integer <= p_max_items - depth - 1
+                      AND (NOT p_for_proposal OR EXISTS (
+                          SELECT 1 FROM participants p JOIN pickup_points pt ON pt.id = p.default_pickup_point_id
+                          WHERE p.id = e.desired_owner_id AND pt.status = 'ACTIVE'
+                      ));
+                    branches[depth] := branch;
+                END IF;
+                branch := branches[depth];
+                IF next_edges[depth] < jsonb_array_length(branch) THEN
                     edge := branch->next_edges[depth];
-                    next_edges[depth] := next_edges[depth]+1;
+                    next_edges[depth] := next_edges[depth] + 1;
                     next_item := (edge->>'dst')::bigint;
                     next_owner := (edge->>'owner')::integer;
-                    next_wish := (edge->>'wish')::bigint;
-                    IF next_item<>ALL(path_items) AND next_owner<>ALL(path_owners)
-                       AND (distance_to_target->>next_item::text)::integer<=p_max_items-depth-1 THEN
-                        path_items := path_items || next_item;
-                        path_owners := path_owners || next_owner;
-                        path_wishes := path_wishes || next_wish;
-                        next_edges := next_edges || 0;
-                    END IF;
+                    path_items := path_items || next_item;
+                    path_owners := path_owners || next_owner;
+                    path_wishes := path_wishes || (edge->>'wish')::bigint;
+                    branches := array_append(branches, NULL::jsonb);
+                    next_edges := next_edges || 0;
                     CONTINUE;
                 END IF;
             END IF;
 
-            -- Backtrack from a completed cycle or a dead branch.
             path_items := path_items[1:depth-1];
             path_owners := path_owners[1:depth-1];
             path_wishes := path_wishes[1:depth-2];
+            branches := branches[1:depth-1];
             next_edges := next_edges[1:depth-1];
         END LOOP;
     END LOOP;
@@ -226,14 +308,14 @@ END;
 $$;
 
 CREATE OR REPLACE FUNCTION find_exchange_cycles(
-    p_item_id bigint, p_tolerance numeric, p_max_items integer DEFAULT 5
+    p_item_id bigint, p_tolerance numeric, p_max_items integer DEFAULT 6
 ) RETURNS TABLE (item_ids bigint[], wish_ids bigint[], receiving_wish_id bigint, receiving_wish_at timestamptz)
 LANGUAGE sql STABLE AS $$
-    SELECT * FROM krug_search_cycles(p_item_id,p_tolerance,p_max_items,100,false);
+    SELECT * FROM krug_search_cycles(p_item_id,p_tolerance,p_max_items,100,true);
 $$;
 
 CREATE OR REPLACE FUNCTION propose_exchange(
-    p_item_id bigint, p_tolerance numeric, p_max_items integer DEFAULT 5,
+    p_item_id bigint, p_tolerance numeric, p_max_items integer DEFAULT 6,
     p_confirmation_window interval DEFAULT interval '24 hours'
 ) RETURNS bigint LANGUAGE plpgsql AS $$
 DECLARE
@@ -261,13 +343,25 @@ BEGIN
 
     -- Стабильный порядок блокировок, затем сверка с живыми данными.
     PERFORM i.id FROM items i WHERE i.id = ANY(selected.item_ids) ORDER BY i.id FOR UPDATE;
-    PERFORM w.id FROM wishes w WHERE w.id = ANY(selected.wish_ids) ORDER BY w.id FOR UPDATE;
+    PERFORM w.id FROM wishes w WHERE w.item_id = ANY(selected.item_ids) ORDER BY w.id FOR UPDATE;
+    PERFORM p.id FROM participants p
+    WHERE p.id IN (SELECT i.owner_id FROM items i WHERE i.id = ANY(selected.item_ids))
+    ORDER BY p.id FOR SHARE;
+    PERFORM point.id FROM pickup_points point
+    WHERE point.id IN (SELECT p.default_pickup_point_id FROM participants p
+                       JOIN items i ON i.owner_id = p.id WHERE i.id = ANY(selected.item_ids))
+    ORDER BY point.id FOR SHARE;
+    PERFORM c.id FROM categories c
+    WHERE c.id IN (SELECT w.category_id FROM wishes w WHERE w.id = ANY(selected.wish_ids))
+    ORDER BY c.id FOR SHARE;
     SELECT count(*) INTO available_edges
     FROM generate_subscripts(selected.item_ids, 1) AS edge(pos)
-    JOIN krug_live_exchange_edges(p_tolerance, NULL) e
-      ON e.wish_id = selected.wish_ids[edge.pos]
-     AND e.offered_item_id = selected.item_ids[edge.pos]
-     AND e.desired_item_id = selected.item_ids[CASE WHEN edge.pos = cycle_size THEN 1 ELSE edge.pos + 1 END];
+    CROSS JOIN LATERAL krug_live_exchange_edges(p_tolerance, selected.item_ids[edge.pos]) e
+    JOIN participants p ON p.id = e.desired_owner_id
+    JOIN pickup_points point ON point.id = p.default_pickup_point_id AND point.status = 'ACTIVE'
+    WHERE e.wish_id = selected.wish_ids[edge.pos]
+      AND e.offered_item_id = selected.item_ids[edge.pos]
+      AND e.desired_item_id = selected.item_ids[CASE WHEN edge.pos = cycle_size THEN 1 ELSE edge.pos + 1 END];
     IF available_edges <> cycle_size THEN
         RAISE EXCEPTION USING ERRCODE = '40001', MESSAGE = 'Условия обмена изменились, повторите подбор';
     END IF;

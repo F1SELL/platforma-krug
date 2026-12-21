@@ -106,6 +106,8 @@ def prepare(items):
         for wish in details['wishes']:
             if wish['status'] == 'ACTIVE':
                 browser.request('DELETE', f"/api/items/{row['id']}/wishes/{wish['id']}", expected=204)
+        # This fixture needs an incomplete path to stay incomplete until the last wish.
+        browser.request('PUT', f"/api/items/{row['id']}/open-to-offers", {'enabled':False}, expected=204)
         row['point'] = 1 + index % 2
 
 
@@ -472,8 +474,11 @@ def wish_filters():
     browser.post(refresh,{'tolerance':-1},400)
     browser.request('GET',f"/api/exchanges/cycles/{source['id']}?tolerance=-1",expected=400)
     wrong_condition='NEW' if target['condition']!='NEW' else 'USED'
+    soft={'categoryId':target['category_id'],'targetItemId':target['id'],'desiredCondition':wrong_condition}
+    wid=browser.post(path,soft,201)['id']
+    assert browser.post(refresh,search)['outgoing']==1
+    browser.request('DELETE',path+'/'+str(wid),expected=204)
     unsuitable=[
-        {'categoryId':target['category_id'],'targetItemId':target['id'],'desiredCondition':wrong_condition},
         {'categoryId':target['category_id'],'targetItemId':target['id'],'minValue':target['exchange_value']+1},
         {'categoryId':target['category_id'],'targetItemId':target['id'],'city':'Заведомо отсутствующий город'},
     ]

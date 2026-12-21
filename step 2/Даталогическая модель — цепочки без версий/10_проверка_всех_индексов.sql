@@ -39,11 +39,12 @@ $q$),
     WHERE status = 'ACTIVE' AND category_id = 108
     ORDER BY created_at, id LIMIT 20
 $q$),
-('wishes_active_target_queue_idx', $q$
+('wishes_active_target_queue_idx', format($q$
     SELECT id, item_id, created_at FROM wishes
-    WHERE status = 'ACTIVE' AND target_item_id = 1009
+    WHERE status = 'ACTIVE' AND target_item_id = %s
     ORDER BY created_at, id LIMIT 20
-$q$),
+$q$, (SELECT target_item_id FROM wishes WHERE status='ACTIVE' AND target_item_id IS NOT NULL
+      GROUP BY target_item_id ORDER BY count(*) DESC,target_item_id LIMIT 1))),
 ('wishes_item_idx', $q$
     SELECT id, status FROM wishes WHERE item_id = 1009 ORDER BY id
 $q$),
@@ -99,6 +100,24 @@ $q$),
 ('audit_entity_time_idx', $q$
     SELECT id, action_code FROM audit_log
     WHERE entity_type = 'items' AND entity_id = 1009 ORDER BY created_at DESC LIMIT 20
+$q$);
+
+-- Отдельные пробы для новых индексов. Не подменяем данные каталога ради
+-- измерения FTS. Контрольная карточка 101 есть в обоих профилях генератора.
+INSERT INTO index_cases VALUES
+('items_catalog_search_idx', $q$
+    SELECT id FROM items
+    WHERE availability_status='AVAILABLE' AND moderation_status='APPROVED'
+      AND to_tsvector('pg_catalog.russian'::regconfig,coalesce(title,'') || ' ' || coalesce(description,''))
+          @@ plainto_tsquery('pg_catalog.russian'::regconfig,'куртка')
+    ORDER BY id LIMIT 50
+$q$);
+-- Явное желание вещи 101 остаётся приоритетным. Вся проба откатывается.
+INSERT INTO wishes(id,item_id,status) SELECT -15001,101,'ACTIVE'
+WHERE NOT EXISTS (SELECT 1 FROM wishes WHERE item_id=101 AND category_id IS NULL AND status='ACTIVE');
+INSERT INTO index_cases VALUES
+('wishes_active_open_marker_uq', $q$
+    SELECT id FROM wishes WHERE item_id=101 AND category_id IS NULL AND status='ACTIVE'
 $q$);
 
 CREATE FUNCTION pg_temp.measure_index_query(query text)
@@ -201,6 +220,9 @@ $$;
 
 SELECT c.index_name, r.error_with, r.accepted_without
 FROM (VALUES
+    ('wishes_active_open_marker_uq', $q$
+        INSERT INTO wishes(id,item_id,status) VALUES (-15002,101,'ACTIVE')
+    $q$),
     ('participants_email_normalized_uq', $q$
         INSERT INTO participants (id, email, password_hash, full_name, status)
         VALUES (-1, 'DEMO-1@EXAMPLE.TEST', 'seed-no-login', 'Учебная проверка', 'ACTIVE')

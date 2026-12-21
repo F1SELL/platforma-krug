@@ -110,16 +110,78 @@ def create_items(admin,owners):
         item_id=browser.post("/api/items",{"categoryId":13,"title":f"Вещь {number} {stamp}",
                 "description":"Сквозной обмен на тестовой базе","condition":"GOOD","declaredValue":100},201)["id"]
         browser.post(f"/api/items/{item_id}/submit",expected=409)
-        for _ in range(3):
-            photo=browser.upload(f"/api/items/{item_id}/photos")
+        photo=browser.upload(f"/api/items/{item_id}/photos")
         assert browser.request("GET",f"/api/photos/{photo}")==PNG
         browser.post(f"/api/items/{item_id}/submit",expected=204)
+        pending=admin.request("GET",f"/api/items/search?pending=true&query={stamp}")
+        assert any(row["id"]==item_id for row in pending["items"])
         browser.post(f"/api/items/{item_id}/moderation",{"approved":True,"value":100},403)
         admin.post(f"/api/items/{item_id}/moderation",{"approved":True,"value":100},204)
         item_ids.append(item_id)
     for i,browser in enumerate(owners.values()):
         browser.post(f"/api/items/{item_ids[i]}/wishes",{"categoryId":13,"targetItemId":item_ids[(i+1)%len(item_ids)]},201)
     return item_ids
+
+
+def publication_and_open_choice(admin, owners):
+    # A rare price isolates the graph from synthetic data, even with no explicit wish.
+    stamp=uuid4().hex[:8]
+    value=90000000+int(stamp,16)%10000000
+    ids=[]
+    for number, browser in owners.items():
+        card={"title":f"Городской рюкзак {stamp} {number}", "categoryId":116,
+              "description":"С отделением для ноутбука", "condition":"GOOD", "declaredValue":value}
+        if ids:
+            card["wishes"]=[{"categoryId":116,"targetItemId":ids[-1],"desiredCondition":"NEW"}]
+        boundary="krug-"+uuid4().hex
+        raw=(f'--{boundary}\r\nContent-Disposition: form-data; name="card"\r\nContent-Type: application/json\r\n\r\n'
+             f'{json.dumps(card)}\r\n--{boundary}\r\nContent-Disposition: form-data; name="files"; filename="bag.png"\r\n'
+             'Content-Type: image/png\r\n\r\n').encode()+PNG+f"\r\n--{boundary}--\r\n".encode()
+        item=browser.request("POST","/api/items/publish",expected=201,raw=raw,
+                             content_type="multipart/form-data; boundary="+boundary)["id"]
+        assert len(browser.request("GET", f"/api/items/{item}")["photos"])==1
+        admin.post(f"/api/items/{item}/moderation",{"approved":True,"value":value},204)
+        ids.append(item)
+    first,second,third,last=ids
+    search="/api/items/search?"+urllib.parse.urlencode(dict(query="рюкзаки ноутбук",minValue=value,maxValue=value,
+                                                              condition="GOOD",categoryId=116,sort="PRICE_ASC"))
+    result=owners[4].request("GET",search)
+    assert result["total"]>=4 and set(ids)<=set(row["id"] for row in result["items"])
+    prefix=owners[4].request("GET","/api/items/search?"+urllib.parse.urlencode(dict(query="рюкз",minValue=value,maxValue=value)))
+    assert set(ids)<=set(row["id"] for row in prefix["items"])
+    page=owners[4].request("GET","/api/items/search?sort=PRICE_DESC")
+    prices=[row["exchange_value"] for row in page["items"]]
+    assert prices==sorted(prices,reverse=True)
+    if page["total"]>50:
+        following=owners[4].request("GET","/api/items/search?sort=PRICE_DESC&offset=50")
+        assert following["items"] and following["total"]==page["total"]
+        assert not {r["id"] for r in page["items"]}.intersection(r["id"] for r in following["items"])
+    assert owners[4].request("GET",search+"&offset="+str(result["total"]))["items"]==[]
+    path=f"/api/items/{second}/wishes"
+    explicit=owners[5].request("GET",f"/api/items/{second}")["wishes"]
+    old=next(w["id"] for w in explicit if w["status"]=="ACTIVE")
+    change={"categoryId":116,"targetItemId":first,"desiredCondition":"NEW"}
+    assert owners[5].request("PUT",f"{path}/{old}",change)["id"]!=old
+    opened=f"/api/items/{first}/open-to-offers"
+    owners[4].request("PUT",opened,{"enabled":False},204)
+    assert owners[7].post(f"/api/exchanges/proposals/{last}",{})["chainId"] is None
+    owners[4].request("PUT",opened,{"enabled":True},204)
+    chain=owners[7].post(f"/api/exchanges/proposals/{last}",{})["chainId"]
+    assert chain
+    detail=owners[4].request("GET",f"/api/exchanges/{chain}")
+    assert {row["item_id"] for row in detail["reservations"]}==set(ids)
+    assert all(row["decision_status"]=="PENDING" for row in detail["participants"])
+    assert all(row["offered_condition"]=="GOOD" and row["desired_photo_id"] for row in detail["links"])
+    assert any(r["id"]==chain for r in owners[4].request("GET","/api/exchanges?section=pending"))
+    assert owners[4].post(f"/api/exchanges/{chain}/decision",{"accepted":False})["status"]=="CANCELLED"
+    assert not any(r["id"]==chain for r in owners[4].request("GET","/api/exchanges?section=pending"))
+    assert any(r["id"]==chain for r in owners[4].request("GET","/api/exchanges?section=history"))
+    # A different start cannot resend the same directed ring.
+    retry=owners[6].post(f"/api/exchanges/proposals/{third}",{"maxItems":4})["chainId"]
+    if retry is not None:
+        assert len(admin.request("GET",f"/api/exchanges/{retry}")["reservations"])<4
+        admin.post(f"/api/exchanges/{retry}/cancel",{"reason":"Завершение проверки альтернативы"})
+    print("UC-01: multipart, search, replacement, opt-out, free choice, soft condition, refusal")
 
 
 def main():
@@ -161,6 +223,13 @@ def main():
     detail=operator.request("GET",f"/api/exchanges/{chain}")
     transfers=detail["transfers"]
     assert len(transfers)==len(detail["reservations"])==4
+    points={row["id"]:(row["source_pickup_point_id"],row["destination_pickup_point_id"]) for row in transfers}
+    lead.request("PATCH","/api/profile",{"fullName":"Участник 4","pickupPointId":3},204)
+    personal=lead.request("GET","/api/transfers?mine=true")
+    assert all(4 in (row["sender_id"],row["recipient_id"]) for row in personal)
+    current=[row for row in personal if row["chain_id"]==chain]
+    assert len(current)==2 and all(row["source_label"] and row["destination_label"] for row in current)
+    assert all(points[row["id"]]==(row["source_pickup_point_id"],row["destination_pickup_point_id"]) for row in current)
     first=transfers[0]["id"]
     owners[transfers[0]["recipient_id"]].post(f"/api/transfers/{first}/code",expected=409)
     lead.post(f"/api/transfers/{first}/intake",{"condition":"GOOD","accepted":True},403)
@@ -187,6 +256,12 @@ def main():
     admin.post(f"/api/exchanges/{chain}/complete",expected=204)
     detail=lead.request("GET",f"/api/exchanges/{chain}")
     assert detail["chain"]["status"]=="COMPLETED" and detail["reservations"]==[]
+    archived=lead.request("GET",f"/api/items/{item_ids[1]}")
+    photo=archived["photos"][0]["id"]
+    assert lead.request("GET",f"/api/photos/{photo}")==PNG
+    outsider=Browser(3)
+    outsider.request("GET",f"/api/items/{item_ids[1]}",expected=403)
+    outsider.request("GET",f"/api/photos/{photo}",expected=403)
     print("UC-01, UC-02, UC-04: catalogue, reservations, consent, intake, shipments, codes, completion")
     claim=lead.post("/api/disputes",{"chainId":chain,"type":"CLAIM","reason":"Проверка арбитража"},201)["id"]
     proof=lead.upload(f"/api/disputes/{claim}/photos")
@@ -228,6 +303,7 @@ def main():
     assert finished["chain"]["status"]=="CANCELLED" and not finished["reservations"]
     assert any(t["id"]==work and t["final_outcome"]=="RETURNED" for t in finished["transfers"])
     print("UC-03: cancellation, replacement proposal, return and atomic reservation release")
+    publication_and_open_choice(admin,owners)
     print(f"Registration, four roles and Swagger checked ({len(paths)} API routes). Chain {chain} completed.")
 
 

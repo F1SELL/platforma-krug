@@ -1,6 +1,5 @@
 package ru.itmo.krug.service;
 
-import java.math.BigDecimal;
 import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.Set;
@@ -22,9 +21,12 @@ class ExchangeMaintenance {
     private final AccountingService accounts;
 
     private final Set<Long> queued=Collections.synchronizedSet(new LinkedHashSet<>());
+    private final MatchingSettings settings;
     private long scanCursor;
 
-    ExchangeMaintenance(ExchangeStore store,TransactionTemplate transactions,AccountingService accounts) {
+    ExchangeMaintenance(ExchangeStore store,TransactionTemplate transactions,AccountingService accounts,
+                        MatchingSettings settings) {
+        this.settings=settings;
         this.store=store;
         this.transactions=transactions;
         this.accounts=accounts;
@@ -43,11 +45,12 @@ class ExchangeMaintenance {
                 .forEach(queued::add);
         synchronized (queued) {
             var next=queued.iterator();
-            while (candidates.size()<8 && next.hasNext()) {
+            while (candidates.size()<6 && next.hasNext()) {
                 candidates.add(next.next());
                 next.remove();
             }
         }
+        // Leave capacity for recovery even under continuous publication.
         int remaining=8-candidates.size();
         if (remaining>0) {
             var page=store.rows("""
@@ -66,7 +69,7 @@ class ExchangeMaintenance {
         }
         candidates.forEach(id -> {
             try {
-                transactions.executeWithoutResult(tx -> store.propose(id,new BigDecimal("20.00"),6,24));
+                transactions.executeWithoutResult(tx -> store.propose(id,settings.tolerance(),settings.maxItems(),settings.confirmationHours()));
             } catch (RuntimeException error) {
                 LOG.warn("Автоматический подбор отложен для вещи {}",id,error);
             }

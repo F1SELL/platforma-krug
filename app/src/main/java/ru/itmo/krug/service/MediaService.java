@@ -4,11 +4,13 @@ import static ru.itmo.krug.service.ExchangeService.*;
 import static ru.itmo.krug.service.LogisticsService.num;
 
 import java.io.IOException;
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.Map;
+import java.util.List;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.multipart.MultipartFile;
@@ -31,7 +33,22 @@ public class MediaService {
     public enum Target { ITEM, ACCEPTANCE, EVIDENCE }
     public record Photo(String mediaType,String fileName,byte[] content) {}
 
-    @Transactional
+    @Transactional(rollbackFor=IOException.class)
+    public long publish(Actor actor,int category,String title,String description,CatalogService.Condition condition,
+                        BigDecimal value,List<CatalogService.Interest> wishes,boolean openToOffers,
+                        List<MultipartFile> files) throws IOException {
+        if (files.isEmpty()) throw new IllegalArgumentException("Добавьте хотя бы одну фотографию");
+        long id=catalog.create(actor,category,title,description,condition,value);
+        for (MultipartFile file:files) add(actor,Target.ITEM,id,file);
+        if (!openToOffers) catalog.openToOffers(actor,id,false);
+        for (CatalogService.Interest wish:wishes) {
+            catalog.wish(actor,id,wish.categoryId(),wish.targetItemId(),wish.desiredCondition(),null,null,null,false);
+        }
+        catalog.submit(actor,id,null,null,null,null);
+        return id;
+    }
+
+    @Transactional(rollbackFor=IOException.class)
     public long add(Actor actor,Target target,long id,MultipartFile file) throws IOException {
         Long item=null;
         Long transfer=null;
@@ -76,7 +93,7 @@ public class MediaService {
     public Photo read(Actor actor,long id) {
         Map<String,Object> photo=store.row("SELECT item_id,transfer_id,dispute_id,mime_type,file_name FROM @krug@.photos WHERE id=?",id)
                 .orElseThrow(ExchangeService::missing);
-        if (photo.get("item_id")!=null) catalog.detail(actor,num(photo,"item_id"));
+        if (photo.get("item_id")!=null) catalog.readableItem(actor,num(photo,"item_id"));
         if (photo.get("transfer_id")!=null) exchanges.requireAccess(actor,num(logistics.find(num(photo,"transfer_id")),"chain_id"));
         if (photo.get("dispute_id")!=null) disputes.requireAccess(actor,disputes.find(num(photo,"dispute_id")));
         return new Photo((String)photo.get("mime_type"),(String)photo.get("file_name"),store.content(id));

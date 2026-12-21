@@ -13,11 +13,13 @@ const translated = {
   OPEN:'Открыт', IN_REVIEW:'На рассмотрении', RESOLVED:'Решён', CLAIM:'Претензия', APPEAL:'Апелляция',
   CONTINUE:'Продолжить', RETURN:'Вернуть вещь', COMPENSATE:'Компенсировать', DISMISS:'Отклонить',
   UPHOLD:'Оставить в силе', REVERSE:'Отменить решение', PARTIAL:'Удовлетворить частично',
-  FULFILLED:'Исполнено', EXPIRED:'Истекло', RETURNED:'Возвращено', COMPENSATED:'Компенсировано',
+  FULFILLED:'Исполнено', EXPIRED:'Истекло', OFFER_EXPIRED:'Срок ответа истёк', RETURNED:'Возвращено', COMPENSATED:'Компенсировано',
+  CANCELLING:'Отмена в процессе', RETURN_REQUIRED:'Ожидает возврата', INTAKE_ACCEPTED:'Принято в пункте',
 };
 export const label = (v) => translated[v] ?? v;
 export const money = (n) => new Intl.NumberFormat('ru-RU', {maximumFractionDigits:2}).format(n);
 export const date = (v) => v && new Intl.DateTimeFormat('ru-RU', {dateStyle:'short',timeStyle:'short'}).format(new Date(v));
+export const pickupPointLabel = ({name,city,address}) => [name,city,address].filter(Boolean).join(' · ');
 export const named = (rows) => rows?.map(({id,name}) => [id, name]) ?? [];
 const options = (values) => values.map(v => Array.isArray(v) ? v : [v,label(v)]);
 export const conditions = ['NEW','GOOD','USED','DAMAGED'];
@@ -71,9 +73,9 @@ export function Result({state,children}) {
   return children(state.data);
 }
 export function Status({value}) {
-  const tone = ['FAILED','BLOCKED','REJECTED','CANCELLED','DAMAGED'].includes(value) ? 'warn' :
-    ['PENDING','AWAITING_CONFIRMATION','IN_REVIEW','NOT_STARTED','INCIDENT','OPEN','DRAFT'].includes(value) ? 'attention' :
-    ['APPROVED','ACTIVE','AVAILABLE','ACCEPTED','CONFIRMED','RECEIVED','COMPLETED','RESOLVED','FULFILLED','READY_FOR_PICKUP','GOOD','NEW'].includes(value) ? 'positive' : 'neutral';
+  const tone = ['FAILED','BLOCKED','REJECTED','CANCELLED','DAMAGED','EXPIRED','OFFER_EXPIRED'].includes(value) ? 'warn' :
+    ['PENDING','AWAITING_CONFIRMATION','IN_REVIEW','NOT_STARTED','INCIDENT','OPEN','DRAFT','CANCELLING','RETURN_REQUIRED'].includes(value) ? 'attention' :
+    ['APPROVED','ACTIVE','AVAILABLE','ACCEPTED','CONFIRMED','RECEIVED','COMPLETED','RESOLVED','FULFILLED','READY_FOR_PICKUP','GOOD','NEW','INTAKE_ACCEPTED'].includes(value) ? 'positive' : 'neutral';
   return <span className={'pill '+tone}>{label(value) ?? '—'}</span>;
 }
 export function Panel({title,children}) {
@@ -129,7 +131,8 @@ export function Form({fields,button,submit,children,after,reset=false,className=
   }
   return <form className={("form "+className).trim()} onSubmit={send}>
     <div className="fields">{fields.map(f=>{
-      const common={name:f.name,required:f.required,defaultValue:f.value ?? '',maxLength:f.maxLength,'aria-label':f.title};
+      const value=f.onChange ? {value:f.value??'',onChange:f.onChange} : {defaultValue:f.value??''};
+      const common={name:f.name,required:f.required,...value,maxLength:f.maxLength,'aria-label':f.title};
       if (f.type==='checkbox') return <label className="check" key={f.name}><input name={f.name} type="checkbox" defaultChecked={f.value}/>{f.title}</label>;
       return <label key={f.name}>{f.title}{
         f.choices ? <select {...common}><option value="">Выберите</option>{options(f.choices).map(([v,t])=><option key={v} value={v}>{t}</option>)}</select> :
