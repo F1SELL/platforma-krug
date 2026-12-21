@@ -202,6 +202,16 @@ function transferTask(t,actorId) {
 function transferPlace(t,actorId,env) {
   return t.sender_id===actorId?t.source_label??env.point(t.source_pickup_point_id):t.destination_label??env.point(t.destination_pickup_point_id);
 }
+function collectionDeadlineText(t) {
+  return t.collection_deadline?`Сдать до ${date(t.collection_deadline)}`:'Срок сдачи не установлен';
+}
+const claimableStatus=t=>['CONFIRMED','IN_PROGRESS','COMPLETED'].includes(t.chain_status);
+const claimDeadlineExpired=t=>Boolean(t.claim_deadline)&&Date.parse(t.claim_deadline)<Date.now();
+function claimDeadlineText(t) {
+  if (!t.claim_deadline) return t.chain_status==='COMPLETED'?'Срок подачи претензии не установлен':
+    'Претензию можно подать во время обмена и в течение 24 часов после его завершения';
+  return claimDeadlineExpired(t)?`Срок подачи претензии истёк ${date(t.claim_deadline)}`:`Подать претензию можно до ${date(t.claim_deadline)}`;
+}
 export function Transfers({env,focus,context}) {
   const staff=env.has('OPERATOR')||env.has('ADMIN');
   const participant=env.has('PARTICIPANT');
@@ -229,8 +239,8 @@ function TransferList({env,mine}) {
             <span className="muted">{t.sender_id===env.actor.id?'Вы отдаёте':'Вы получаете'}</span>
             <strong>{itemLink(t.item_id,t.title,env)}</strong>
             <span>{transferPlace(t,env.actor.id,env)}</span>
-            {t.sender_id===env.actor.id&&t.delivery_status==='NOT_STARTED'&&!t.intake_accepted&&t.collection_deadline&&<span>Сдать до {date(t.collection_deadline)}</span>}
-            {t.recipient_id===env.actor.id&&!t.final_outcome&&t.claim_deadline&&<span>Срок претензии {date(t.claim_deadline)}</span>}
+            {t.sender_id===env.actor.id&&t.delivery_status==='NOT_STARTED'&&!t.intake_accepted&&<span>{collectionDeadlineText(t)}</span>}
+            {claimableStatus(t)&&<span>{claimDeadlineText(t)}</span>}
           </div><div className="exchange-list-status"><Status value={transferStatus(t)}/>{transferTask(t,env.actor.id)&&<b>{transferTask(t,env.actor.id)}</b>}</div>
           <button className="secondary" onClick={()=>env.go('transfers',t.id)}>Подробнее</button>
         </article>)}</div>:<Grid rows={rows} columns={[[ 'id','Передача',v=><button className="text-button" onClick={()=>env.go('transfers',v)}>№{v}</button>],
@@ -250,8 +260,9 @@ function TransferDetail({id,env}) {
     const active=['CONFIRMED','IN_PROGRESS'].includes(t.chain_status);
     const canIntake=operator&&active&&!t.intake_accepted&&t.delivery_status==='NOT_STARTED';
     const canReturn=operator&&t.return_required&&t.delivery_status!=='IN_TRANSIT';
-    const canClaim=(active||t.chain_status==='COMPLETED')&&(!t.claim_deadline||Date.parse(t.claim_deadline)>=Date.now())&&
-      ((env.has('PARTICIPANT')&&(receiver||sender))||operator||env.has('ADMIN'));
+    const claimRole=(env.has('PARTICIPANT')&&(receiver||sender))||operator||env.has('ADMIN');
+    const showClaimDeadline=claimRole&&claimableStatus(t);
+    const canClaim=showClaimDeadline&&!claimDeadlineExpired(t);
     return <>
       <div className="meta"><Status value={transferStatus(t)}/>
         <button className="text-button" onClick={()=>env.go('exchanges',t.chain_id)}>Условия обмена</button></div>
@@ -262,9 +273,9 @@ function TransferDetail({id,env}) {
       </div></div>
       <div className="transfer-route">
         <div><small>Пункт сдачи</small><strong>{t.source_label??env.point(t.source_pickup_point_id)}</strong>
-          {t.delivery_status==='NOT_STARTED'&&!t.intake_accepted&&t.collection_deadline&&<span>Срок сдачи {date(t.collection_deadline)}</span>}</div>
+          {t.delivery_status==='NOT_STARTED'&&!t.intake_accepted&&<span>{collectionDeadlineText(t)}</span>}</div>
         <div><small>Пункт получения</small><strong>{t.destination_label??env.point(t.destination_pickup_point_id)}</strong>
-          {t.claim_deadline&&canClaim&&<span>Срок претензии {date(t.claim_deadline)}</span>}</div>
+          {showClaimDeadline&&<span>{claimDeadlineText(t)}</span>}</div>
       </div>
       {receiver&&env.has('PARTICIPANT')&&t.can_pickup&&<>
         <Action run={()=>post(`/api/transfers/${id}/code`)} after={setPickup}>Получить код выдачи</Action>

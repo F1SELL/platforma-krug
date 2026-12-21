@@ -30,7 +30,10 @@ VALUES (-16101,-16001,-16002,-16002,NULL,'ACTIVE',now()-interval '2 days'),
        (-16106,-16006,-16005,-16005,'NEW','ACTIVE',now()-interval '3 days'),
        (-16107,-16007,-16005,-16005,'GOOD','ACTIVE',now()-interval '2 days'),
        (-16108,-16008,-16005,-16005,'GOOD','ACTIVE',now()-interval '1 day'),
-       (-16109,-16009,-16005,-16005,NULL,'ACTIVE',now());
+       (-16109,-16009,-16005,-16005,NULL,'ACTIVE',now()),
+       -- X и Z могут выбрать друг друга и по категории, и по конкретной вещи.
+       (-16125,-16005,-16006,-16007,'GOOD','ACTIVE',now()),
+       (-16117,-16007,-16005,NULL,'GOOD','ACTIVE',now()-interval '1 day');
 
 -- Для проверки двух параллельных сессий на отдельной локальной БД:
 -- psql -v krug_concurrency_fixture=1 -f 16_проверка_открытого_обмена.sql
@@ -143,8 +146,16 @@ BEGIN
     -- Два совпадающих желаемых состояния. Из них выигрывает раннее желание;
     -- старое несовпадающее состояние тоже остаётся кандидатом.
     SELECT * INTO cycle FROM find_exchange_cycles(-16005,20,2) LIMIT 1;
-    IF cycle.receiving_wish_id IS DISTINCT FROM -16107 THEN
+    IF cycle.receiving_wish_id IS DISTINCT FROM -16107
+       OR cycle.wish_ids IS DISTINCT FROM ARRAY[-16125,-16107]::bigint[] THEN
         RAISE EXCEPTION 'Condition preference or time priority ignored: %',cycle;
+    END IF;
+    -- При обратном старте те же желания выбраны уже в противоположных
+    -- ролях замыкающего и исходящего звеньев. Вторая пара желаний не даёт дублей.
+    SELECT * INTO cycle FROM find_exchange_cycles(-16007,20,2);
+    IF cycle.wish_ids IS DISTINCT FROM ARRAY[-16107,-16125]::bigint[]
+       OR (SELECT count(*) FROM find_exchange_cycles(-16007,20,2)) <> 1 THEN
+        RAISE EXCEPTION 'The same pair was expanded into multiple wish combinations: %',cycle;
     END IF;
     IF (SELECT array_agg(receiving_wish_id ORDER BY receiving_wish_id)
         FROM find_exchange_cycles(-16005,20,2)) IS DISTINCT FROM ARRAY[-16108,-16107,-16106]::bigint[] THEN
@@ -153,7 +164,21 @@ BEGIN
     -- Новая явная цель, с новым ID, разрешает те же вещи после отказа.
     first_offer := propose_exchange(-16005,20,2);
     PERFORM record_exchange_decision(first_offer,-16007,false);
-    UPDATE wishes SET status='CANCELLED' WHERE id IN (-16107,-16108,-16106);
+    -- Старые альтернативы X и Z остаются активны, но не превращают
+    -- отвергнутое кольцо X–Z в новое предложение при любом старте.
+    IF EXISTS (SELECT 1 FROM find_exchange_cycles(-16005,20,2) WHERE -16007=ANY(item_ids))
+       OR EXISTS (SELECT 1 FROM find_exchange_cycles(-16007,20,2))
+       OR propose_exchange(-16007,20,2) IS NOT NULL THEN
+        RAISE EXCEPTION 'Repeated identical cycle via old alternative wishes';
+    END IF;
+    alternative := propose_exchange(-16005,20,2);
+    IF alternative IS NULL OR NOT EXISTS (
+        SELECT 1 FROM v_chain_links WHERE chain_id=alternative AND wish_id=-16108
+    ) THEN
+        RAISE EXCEPTION 'Did not continue to a different directed pair after refusal';
+    END IF;
+    PERFORM record_exchange_decision(alternative,-16008,false);
+    UPDATE wishes SET status='CANCELLED' WHERE id IN (-16107,-16117,-16108,-16106);
     INSERT INTO wishes (id,item_id,category_id,target_item_id,desired_condition,status)
     VALUES (-16127,-16007,-16005,-16005,'GOOD','ACTIVE');
     new_offer := propose_exchange(-16005,20,2);

@@ -95,14 +95,14 @@ def owner(row):
     return api.Browser(row['owner_id'])
 
 
-def prepare(items):
+def prepare(items, photo_prefix='avito-'):
     for index, row in enumerate(items):
         browser = owner(row)
         profile = browser.request('GET', '/api/profile')['profile']
         browser.request('PATCH', '/api/profile', {'fullName': profile['full_name'],
                         'phone': profile.get('phone'), 'pickupPointId': 1 + index % 2}, 204)
         details = browser.request('GET', f"/api/items/{row['id']}")
-        assert any(p['file_name'].startswith('avito-') for p in details['photos'])
+        assert any(p['file_name'].startswith(photo_prefix) for p in details['photos'])
         for wish in details['wishes']:
             if wish['status'] == 'ACTIVE':
                 browser.request('DELETE', f"/api/items/{row['id']}/wishes/{wish['id']}", expected=204)
@@ -430,9 +430,9 @@ def expiry_and_role_changes():
     else:
         items=group(4)
         ring(items)
-        chain=propose(items[0],4)
-        # Simulate wall-clock passage only for this known isolated test fixture.
-        db(f"BEGIN; ALTER TABLE exchange_chains DISABLE TRIGGER exchange_chains_transition_trg; UPDATE exchange_chains SET confirmation_deadline=now()-interval '1 second' WHERE id={chain}; ALTER TABLE exchange_chains ENABLE TRIGGER exchange_chains_transition_trg; COMMIT")
+        # Issue a short-lived real offer. Do not disable the immutability trigger.
+        chain=int(db(f"SELECT propose_exchange({items[0]['id']},20,4,interval '1 second')"))
+        db(f"SELECT pg_sleep(greatest(0,extract(epoch FROM confirmation_deadline-clock_timestamp()))+0.05) FROM exchange_chains WHERE id={chain}")
         assert any(r['chainId']==chain for r in admin.post('/api/exchanges/expire?limit=1000'))
         assert detail(chain)['chain']['status']=='CANCELLED' and not detail(chain)['reservations']
     target=rows("""SELECT p.id FROM participants p WHERE p.email_verified AND p.status='ACTIVE' AND p.id>11
@@ -529,7 +529,17 @@ def main():
     parser.add_argument('--ui-mode',choices=['mixed','exact','category'],default='mixed')
     parser.add_argument('--case',choices=['all','exact','category','branch','accounts','legacy','priority','incident','refusal','expiry','filters'],default='all')
     parser.add_argument('--coverage-file',type=Path)
+    parser.add_argument('--synthetic',action='store_true',help='Use 07 demo photos for a browser fixture without Avito archives')
     args=parser.parse_args()
+    if args.synthetic:
+        if not args.ui_fixture or args.ui_size not in (4,5,6) or (args.ui_mode!='exact' and args.ui_size!=5):
+            parser.error('--synthetic needs --ui-fixture and either --ui-mode exact --ui-size 4/5/6 or --ui-size 5')
+        api.wait_ready()
+        items=api.synthetic_group(rows,args.ui_size)
+        prepare(items,'demo-catalog-')
+        args.ui_fixture.write_text(json.dumps(items,ensure_ascii=False))
+        print(f'Synthetic UI fixture ready: {[r["id"] for r in items]}')
+        return
     api.wait_ready()
     # Test fixture access only; production/demo passwords are untouched.
     db("""UPDATE participants SET password_hash=(SELECT password_hash FROM participants WHERE id=4)

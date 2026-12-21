@@ -9,6 +9,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from datetime import datetime, timedelta
 from uuid import uuid4
 
 BASE = os.environ.get("KRUG_TEST_URL", "http://127.0.0.1:18080")
@@ -102,6 +103,25 @@ def verify_registration():
     assert test_user.request("GET","/api/account")["account"]["balance"]==0
 
 
+def synthetic_group(rows, size):
+    """Select a complete photographed ring from 07 on an isolated local-demo copy."""
+    first={4:12, 5:16, 6:21}[size]
+    items=rows(f"""SELECT i.id,i.owner_id,i.category_id,i.exchange_value,i.title,i.condition,
+                p.default_pickup_point_id AS point
+        FROM items i JOIN participants p ON p.id=i.owner_id
+        WHERE p.id BETWEEN {first} AND {first+size-1} AND p.email='demo-' || p.id || '@example.test'
+        AND i.id=CASE WHEN p.id<=21 THEN p.id+998 ELSE p.id+1007 END
+        AND i.availability_status='AVAILABLE' AND i.moderation_status='APPROVED'
+        AND p.status='ACTIVE' AND p.email_verified
+        AND NOT EXISTS(SELECT 1 FROM item_reservations ir WHERE ir.item_id=i.id)
+        AND EXISTS(SELECT 1 FROM photos ph WHERE ph.item_id=i.id AND ph.file_name LIKE 'demo-catalog-%'
+                   AND ph.size_bytes>100)
+        ORDER BY p.id""")
+    if len(items)!=size:
+        raise AssertionError('Use a fresh synthetic local-demo copy with at least 33 catalogue items')
+    return items
+
+
 def create_items(admin,owners):
     stamp=uuid4().hex[:8]
     item_ids=[]
@@ -116,7 +136,10 @@ def create_items(admin,owners):
         pending=admin.request("GET",f"/api/items/search?pending=true&query={stamp}")
         assert any(row["id"]==item_id for row in pending["items"])
         browser.post(f"/api/items/{item_id}/moderation",{"approved":True,"value":100},403)
-        admin.post(f"/api/items/{item_id}/moderation",{"approved":True,"value":100},204)
+        note="Оценка подтверждена по фото"
+        admin.post(f"/api/items/{item_id}/moderation",{"approved":True,"value":100,"note":note},204)
+        assert browser.request("GET",f"/api/items/{item_id}")["item"]["moderation_comment"]==note
+        assert not Browser(3).request("GET",f"/api/items/{item_id}")["item"].get("moderation_comment")
         item_ids.append(item_id)
     for i,browser in enumerate(owners.values()):
         browser.post(f"/api/items/{item_ids[i]}/wishes",{"categoryId":13,"targetItemId":item_ids[(i+1)%len(item_ids)]},201)
@@ -129,25 +152,32 @@ def publication_and_open_choice(admin, owners):
     value=90000000+int(stamp,16)%10000000
     ids=[]
     for number, browser in owners.items():
-        card={"title":f"Городской рюкзак {stamp} {number}", "categoryId":116,
-              "description":"С отделением для ноутбука", "condition":"GOOD", "declaredValue":value}
+        card={"title":f"Беспроводная колонка {stamp} {number}", "categoryId":109,
+              "description":"Для ноутбука и телефона", "condition":"GOOD", "declaredValue":value}
         if ids:
-            card["wishes"]=[{"categoryId":116,"targetItemId":ids[-1],"desiredCondition":"NEW"}]
+            card["wishes"]=[{"categoryId":109,"targetItemId":ids[-1],"desiredCondition":"NEW"}]
         boundary="krug-"+uuid4().hex
         raw=(f'--{boundary}\r\nContent-Disposition: form-data; name="card"\r\nContent-Type: application/json\r\n\r\n'
-             f'{json.dumps(card)}\r\n--{boundary}\r\nContent-Disposition: form-data; name="files"; filename="bag.png"\r\n'
+             f'{json.dumps(card)}\r\n--{boundary}\r\nContent-Disposition: form-data; name="files"; filename="speaker.png"\r\n'
              'Content-Type: image/png\r\n\r\n').encode()+PNG+f"\r\n--{boundary}--\r\n".encode()
+        if not ids:
+            browser.request("POST","/api/items/publish",expected=400,raw=raw.replace(PNG,b"broken-image"),
+                            content_type="multipart/form-data; boundary="+boundary)
+            assert not browser.request("GET",f"/api/items/search?mine=true&query={stamp}&minValue={value}")["items"]
         item=browser.request("POST","/api/items/publish",expected=201,raw=raw,
                              content_type="multipart/form-data; boundary="+boundary)["id"]
         assert len(browser.request("GET", f"/api/items/{item}")["photos"])==1
         admin.post(f"/api/items/{item}/moderation",{"approved":True,"value":value},204)
         ids.append(item)
     first,second,third,last=ids
-    search="/api/items/search?"+urllib.parse.urlencode(dict(query="рюкзаки ноутбук",minValue=value,maxValue=value,
-                                                              condition="GOOD",categoryId=116,sort="PRICE_ASC"))
+    search="/api/items/search?"+urllib.parse.urlencode(dict(query="колонки ноутбук",minValue=value,maxValue=value,
+                                                              condition="GOOD",categoryId=109,sort="PRICE_ASC"))
     result=owners[4].request("GET",search)
     assert result["total"]>=4 and set(ids)<=set(row["id"] for row in result["items"])
-    prefix=owners[4].request("GET","/api/items/search?"+urllib.parse.urlencode(dict(query="рюкз",minValue=value,maxValue=value)))
+    assert not owners[4].request("GET",search.replace("condition=GOOD","condition=USED"))["items"]
+    parent=owners[4].request("GET",search.replace("categoryId=109","categoryId=101"))
+    assert set(ids)<=set(row["id"] for row in parent["items"])
+    prefix=owners[4].request("GET","/api/items/search?"+urllib.parse.urlencode(dict(query="колон",minValue=value,maxValue=value)))
     assert set(ids)<=set(row["id"] for row in prefix["items"])
     page=owners[4].request("GET","/api/items/search?sort=PRICE_DESC")
     prices=[row["exchange_value"] for row in page["items"]]
@@ -160,7 +190,7 @@ def publication_and_open_choice(admin, owners):
     path=f"/api/items/{second}/wishes"
     explicit=owners[5].request("GET",f"/api/items/{second}")["wishes"]
     old=next(w["id"] for w in explicit if w["status"]=="ACTIVE")
-    change={"categoryId":116,"targetItemId":first,"desiredCondition":"NEW"}
+    change={"categoryId":109,"targetItemId":first,"desiredCondition":"NEW"}
     assert owners[5].request("PUT",f"{path}/{old}",change)["id"]!=old
     opened=f"/api/items/{first}/open-to-offers"
     owners[4].request("PUT",opened,{"enabled":False},204)
@@ -189,7 +219,9 @@ def main():
     with urllib.request.urlopen(BASE+"/v3/api-docs",timeout=10) as response:
         paths=json.load(response)["paths"]
     assert all(path in paths for path in ("/api/exchanges/cycles/{itemId}", "/api/transfers/{id}/intake",
-                                         "/api/disputes/{id}/votes", "/api/admin/reconciliation"))
+                                         "/api/disputes/{id}/votes", "/api/admin/reconciliation",
+                                         "/api/items/search", "/api/items/publish", "/api/items/{id}/open-to-offers",
+                                         "/api/items/{id}/wishes/{wishId}"))
     verify_registration()
     admin,operator,arbiter,colleague=map(Browser,(10,8,9,11))
     owners={number:Browser(number) for number in (4,5,6,7)}
@@ -256,6 +288,9 @@ def main():
     admin.post(f"/api/exchanges/{chain}/complete",expected=204)
     detail=lead.request("GET",f"/api/exchanges/{chain}")
     assert detail["chain"]["status"]=="COMPLETED" and detail["reservations"]==[]
+    completed_at=datetime.fromisoformat(detail["chain"]["completed_at"].replace("Z","+00:00"))
+    closed=lead.request("GET",f"/api/transfers/{first}")["transfer"]
+    assert datetime.fromisoformat(closed["claim_deadline"].replace("Z","+00:00"))==completed_at+timedelta(hours=24)
     archived=lead.request("GET",f"/api/items/{item_ids[1]}")
     photo=archived["photos"][0]["id"]
     assert lead.request("GET",f"/api/photos/{photo}")==PNG

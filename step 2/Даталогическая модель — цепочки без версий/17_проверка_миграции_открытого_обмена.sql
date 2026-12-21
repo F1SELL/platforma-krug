@@ -1,11 +1,16 @@
 -- Только на отдельной копии принятой схемы с данными до миграции.
--- psql -X -v krug_schema=<тестовая схема> -f 17_проверка_миграции_открытого_обмена.sql
+-- psql -X -v krug_schema=krug_migration_test_01 -f 17_проверка_миграции_открытого_обмена.sql
 -- Проверка намеренно применяет миграцию дважды; тестовую копию затем удалить.
 \set ON_ERROR_STOP on
 \if :{?krug_schema}
 \else
-\echo 'Pass -v krug_schema=<isolated test schema>'
+\echo 'Pass -v krug_schema=krug_migration_test_<unique suffix>'
 SELECT 1/0;
+\endif
+SELECT :'krug_schema' ~ '^krug_migration_test_[a-z0-9_]+$' AS disposable_schema \gset
+\if :disposable_schema
+\else
+DO $$ BEGIN RAISE EXCEPTION 'Use a disposable krug_migration_test_* schema'; END $$;
 \endif
 SELECT pg_catalog.set_config('search_path', pg_catalog.format('%I, pg_catalog', :'krug_schema'), false);
 SELECT current_schema()=:'krug_schema' AS correct_schema \gset
@@ -13,6 +18,23 @@ SELECT current_schema()=:'krug_schema' AS correct_schema \gset
 \else
 DO $$ BEGIN RAISE EXCEPTION 'Incorrect test schema'; END $$;
 \endif
+
+-- Сценарий изменяет одну запись статуса на тестовой копии. Запускать его
+-- повторно на уже изменённой копии нельзя: первая миграция снимает NOT NULL.
+DO $$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM pg_catalog.pg_attribute
+        WHERE attrelid = 'wishes'::regclass AND attname = 'category_id'
+          AND NOT attisdropped AND attnotnull
+    ) THEN
+        RAISE EXCEPTION 'This test requires a fresh copy of the pre-migration schema';
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM items WHERE availability_status='AVAILABLE' AND moderation_status='APPROVED') THEN
+        RAISE EXCEPTION 'The test fixture must include an available approved item';
+    END IF;
+END;
+$$;
 
 CREATE TEMP TABLE migration_wishes_before AS TABLE wishes;
 CREATE TEMP TABLE migration_expected_markers AS

@@ -143,7 +143,10 @@ public class CatalogService {
     Map<String,Object> readableItem(Actor actor,long item) {
         return store.row("""
                 SELECT i.id,i.owner_id,i.category_id,i.title,i.description,i.condition,i.declared_value,i.exchange_value,
-                i.moderation_status,i.availability_status,i.moderation_comment,
+                i.moderation_status,i.availability_status,
+                CASE WHEN i.availability_status='DRAFT' AND i.moderation_status='PENDING'
+                          AND i.updated_at IS NULL AND i.moderation_comment IS NULL THEN 'Черновик'
+                     ELSE i.moderation_comment END AS moderation_comment,
                 EXISTS(SELECT 1 FROM @krug@.item_reservations ir WHERE ir.item_id=i.id) AS reserved
                 FROM @krug@.items i WHERE i.id=? AND
                 """+READABLE_ITEM,item,actor.id(),actor.has("ADMIN"),actor.has("OPERATOR"),actor.id(),actor.has("ARBITER"),actor.id())
@@ -153,8 +156,7 @@ public class CatalogService {
     public Map<String,Object> detail(Actor actor,long item) {
         Map<String,Object> row=readableItem(actor,item);
         boolean owns=owner(row)==actor.id() || actor.has("ADMIN");
-        if (!owns || (!actor.has("ADMIN") && "APPROVED".equals(row.get("moderation_status"))))
-            row.remove("moderation_comment");
+        if (!owns) row.remove("moderation_comment");
         if (!actor.has("ADMIN")) hideImportNotes(row);
         Map<String,Object> detail=new LinkedHashMap<>();
         detail.put("item",row);
@@ -204,7 +206,8 @@ public class CatalogService {
     public void submit(Actor actor,long id, String title, String description, Condition condition, BigDecimal value) {
         Map<String,Object> item=lockOwned(actor,id);
         if (!"DRAFT".equals(item.get("availability_status"))) throw conflict("Вещь уже опубликована");
-        if ("PENDING".equals(item.get("moderation_status")) && item.get("moderation_comment")==null)
+        if ("PENDING".equals(item.get("moderation_status")) && item.get("moderation_comment")==null
+                && item.get("updated_at")!=null)
             throw conflict("Вещь уже находится на модерации");
         if (store.id("SELECT count(*) FROM @krug@.photos WHERE item_id=?",id)<1) throw conflict("Добавьте хотя бы одну фотографию");
         if (store.id("""
@@ -223,7 +226,8 @@ public class CatalogService {
         actor.require("ADMIN");
         Map<String,Object> item=lockItem(id);
         requireUnreserved(id);
-        if (!"PENDING".equals(item.get("moderation_status")) || item.get("moderation_comment")!=null)
+        if (!"DRAFT".equals(item.get("availability_status")) || !"PENDING".equals(item.get("moderation_status"))
+                || item.get("moderation_comment")!=null || item.get("updated_at")==null)
             throw conflict("Карточка не находится на модерации");
         if (store.id("SELECT count(*) FROM @krug@.photos WHERE item_id=?",id)<1)
             throw conflict("К карточке нужно приложить хотя бы одну фотографию");

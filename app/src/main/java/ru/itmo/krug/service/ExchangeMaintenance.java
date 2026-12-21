@@ -67,9 +67,25 @@ class ExchangeMaintenance {
             }
             if (page.size()<remaining) scanCursor=0;
         }
+        Set<Long> attempted=new LinkedHashSet<>();
         candidates.forEach(id -> {
             try {
-                transactions.executeWithoutResult(tx -> store.propose(id,settings.tolerance(),settings.maxItems(),settings.confirmationHours()));
+                // For an exact request to an open item, let SQL compare all its
+                // incoming wishes first, even if a newer request has a lower item ID.
+                long start=store.id("""
+                        WITH target AS (
+                            SELECT min(target_item_id) AS id FROM @krug@.wishes
+                            WHERE item_id=? AND status='ACTIVE' AND category_id IS NOT NULL
+                            HAVING count(*)=count(target_item_id) AND min(target_item_id)=max(target_item_id)
+                        )
+                        SELECT coalesce((SELECT t.id FROM target t
+                            WHERE EXISTS(SELECT 1 FROM @krug@.wishes w WHERE w.item_id=t.id
+                                         AND w.status='ACTIVE' AND w.category_id IS NULL)
+                              AND NOT EXISTS(SELECT 1 FROM @krug@.wishes w WHERE w.item_id=t.id
+                                             AND w.status='ACTIVE' AND w.category_id IS NOT NULL)),?::bigint)
+                        """,id,id);
+                if (attempted.add(start))
+                    transactions.executeWithoutResult(tx -> store.propose(start,settings.tolerance(),settings.maxItems(),settings.confirmationHours()));
             } catch (RuntimeException error) {
                 LOG.warn("Автоматический подбор отложен для вещи {}",id,error);
             }

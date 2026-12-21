@@ -155,21 +155,27 @@ BEGIN
     -- Явное желание на стартовую вещь важнее свободного выбора. Совпадение
     -- указанного состояния повышает приоритет, затем действует очередь желаний.
     FOR closing IN
-        SELECT e.offered_item_id AS src, e.offered_owner_id AS owner,
-               e.wish_id AS wish, e.wish_created_at AS at, offered.exchange_value AS value
-        FROM krug_live_exchange_edges(p_tolerance,p_item_id) e
-        JOIN wishes w ON w.id = e.wish_id
-        JOIN items offered ON offered.id = e.offered_item_id
-        JOIN items desired ON desired.id = e.desired_item_id
-        WHERE e.desired_item_id = p_item_id AND (NOT p_for_proposal OR (
-            EXISTS (SELECT 1 FROM participants p JOIN pickup_points pt ON pt.id = p.default_pickup_point_id
-                    WHERE p.id = e.offered_owner_id AND pt.status = 'ACTIVE')
-            AND EXISTS (SELECT 1 FROM participants p JOIN pickup_points pt ON pt.id = p.default_pickup_point_id
-                        WHERE p.id = e.desired_owner_id AND pt.status = 'ACTIVE')
-        ))
-        ORDER BY (w.category_id IS NULL),
-                 (w.desired_condition IS NOT DISTINCT FROM desired.condition) DESC,
-                 e.wish_created_at, e.wish_id
+        SELECT src, owner, wish, at, value
+        FROM (
+            -- Одна замыкающая направленная пара — одно лучшее желание.
+            SELECT DISTINCT ON (e.offered_item_id)
+                   e.offered_item_id AS src, e.offered_owner_id AS owner,
+                   e.wish_id AS wish, e.wish_created_at AS at, offered.exchange_value AS value,
+                   (w.category_id IS NULL) AS is_open,
+                   (w.desired_condition IS NOT DISTINCT FROM desired.condition) AS condition_matches
+            FROM krug_live_exchange_edges(p_tolerance,p_item_id) e
+            JOIN wishes w ON w.id = e.wish_id
+            JOIN items offered ON offered.id = e.offered_item_id
+            JOIN items desired ON desired.id = e.desired_item_id
+            WHERE e.desired_item_id = p_item_id AND (NOT p_for_proposal OR (
+                EXISTS (SELECT 1 FROM participants p JOIN pickup_points pt ON pt.id = p.default_pickup_point_id
+                        WHERE p.id = e.offered_owner_id AND pt.status = 'ACTIVE')
+                AND EXISTS (SELECT 1 FROM participants p JOIN pickup_points pt ON pt.id = p.default_pickup_point_id
+                            WHERE p.id = e.desired_owner_id AND pt.status = 'ACTIVE')
+            ))
+            ORDER BY e.offered_item_id, is_open, condition_matches DESC, e.wish_created_at, e.wish_id
+        ) AS candidates
+        ORDER BY is_open, condition_matches DESC, at, wish
     LOOP
         -- Обратная достижимость до замыкающей вещи. Через EXISTS ищем только
         -- новые вершины, одного предшественника не сохраняем несколько раз.
@@ -234,8 +240,9 @@ BEGIN
                 receiving_wish_id := closing.wish;
                 receiving_wish_at := closing.at;
                 -- Сравнение множества направленных пар не зависит от того,
-                -- какая вещь стала стартом цикла. Другие желания на те же вещи
-                -- могут дать новое предложение; не отбрасываем их заранее.
+                -- какая вещь стала стартом цикла. Для каждого направления
+                -- выбрано лучшее активное желание, другие его старые альтернативы
+                -- не дают повторного предложения. Замена желания меняет wish_id.
                 IF NOT EXISTS (
                     SELECT 1 FROM possible_links closing_link
                     JOIN chain_links old_cl ON old_cl.possible_link_id = closing_link.id
@@ -261,25 +268,31 @@ BEGIN
                 IF branches[depth] IS NULL THEN
                     -- В оставшихся переходах необходимо успеть дойти до
                     -- замыкающей вещи. Не допускаем повторов вещи и владельца.
-                    SELECT coalesce(jsonb_agg(jsonb_build_object('dst',e.desired_item_id,
-                            'owner',e.desired_owner_id,'wish',e.wish_id)
-                        ORDER BY (w.category_id IS NULL),
-                            (w.desired_condition IS NOT DISTINCT FROM desired.condition) DESC,
-                            e.wish_created_at,e.wish_id,
-                            (e.desired_item_id = closing.src) DESC,e.desired_item_id), '[]'::jsonb)
+                    SELECT coalesce(jsonb_agg(jsonb_build_object('dst',c.desired_item_id,
+                            'owner',c.desired_owner_id,'wish',c.wish_id)
+                        ORDER BY c.is_open, c.condition_matches DESC, c.wish_created_at,c.wish_id,
+                            (c.desired_item_id = closing.src) DESC,c.desired_item_id), '[]'::jsonb)
                     INTO branch
-                    FROM krug_live_exchange_edges(p_tolerance,current_item) e
-                    JOIN wishes w ON w.id = e.wish_id
-                    JOIN items desired ON desired.id = e.desired_item_id
-                    WHERE e.offered_item_id = current_item
-                      AND e.desired_item_id <> ALL(path_items) AND e.desired_owner_id <> ALL(path_owners)
-                      AND (e.desired_owner_id <> closing.owner OR e.desired_item_id = closing.src)
-                      AND (depth + 1 < p_max_items OR e.desired_item_id = closing.src)
-                      AND (distance_to_target->>e.desired_item_id::text)::integer <= p_max_items - depth - 1
-                      AND (NOT p_for_proposal OR EXISTS (
-                          SELECT 1 FROM participants p JOIN pickup_points pt ON pt.id = p.default_pickup_point_id
-                          WHERE p.id = e.desired_owner_id AND pt.status = 'ACTIVE'
-                      ));
+                    FROM (
+                        -- Для исходящего направления оставляем лучшее желание
+                        -- по тому же приоритету, что и у замыкающего звена.
+                        SELECT DISTINCT ON (e.desired_item_id) e.desired_item_id, e.desired_owner_id,
+                               e.wish_id, e.wish_created_at, (w.category_id IS NULL) AS is_open,
+                               (w.desired_condition IS NOT DISTINCT FROM desired.condition) AS condition_matches
+                        FROM krug_live_exchange_edges(p_tolerance,current_item) e
+                        JOIN wishes w ON w.id = e.wish_id
+                        JOIN items desired ON desired.id = e.desired_item_id
+                        WHERE e.offered_item_id = current_item
+                          AND e.desired_item_id <> ALL(path_items) AND e.desired_owner_id <> ALL(path_owners)
+                          AND (e.desired_owner_id <> closing.owner OR e.desired_item_id = closing.src)
+                          AND (depth + 1 < p_max_items OR e.desired_item_id = closing.src)
+                          AND (distance_to_target->>e.desired_item_id::text)::integer <= p_max_items - depth - 1
+                          AND (NOT p_for_proposal OR EXISTS (
+                              SELECT 1 FROM participants p JOIN pickup_points pt ON pt.id = p.default_pickup_point_id
+                              WHERE p.id = e.desired_owner_id AND pt.status = 'ACTIVE'
+                          ))
+                        ORDER BY e.desired_item_id, is_open, condition_matches DESC, e.wish_created_at, e.wish_id
+                    ) AS c;
                     branches[depth] := branch;
                 END IF;
                 branch := branches[depth];
