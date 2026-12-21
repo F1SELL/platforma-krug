@@ -70,21 +70,22 @@ class ExchangeMaintenance {
         Set<Long> attempted=new LinkedHashSet<>();
         candidates.forEach(id -> {
             try {
-                // For an exact request to an open item, let SQL compare all its
-                // incoming wishes first, even if a newer request has a lower item ID.
-                long start=store.id("""
-                        WITH target AS (
-                            SELECT min(target_item_id) AS id FROM @krug@.wishes
-                            WHERE item_id=? AND status='ACTIVE' AND category_id IS NOT NULL
-                            HAVING count(*)=count(target_item_id) AND min(target_item_id)=max(target_item_id)
-                        )
-                        SELECT coalesce((SELECT t.id FROM target t
-                            WHERE EXISTS(SELECT 1 FROM @krug@.wishes w WHERE w.item_id=t.id
-                                         AND w.status='ACTIVE' AND w.category_id IS NULL)
-                              AND NOT EXISTS(SELECT 1 FROM @krug@.wishes w WHERE w.item_id=t.id
-                                             AND w.status='ACTIVE' AND w.category_id IS NOT NULL)),?::bigint)
-                        """,id,id);
-                if (attempted.add(start))
+                // Ask SQL for one eligible path, including category wishes and alternatives.
+                // Start at the open item requested by an explicit wish so that all
+                // competing interests are ranked before reservations are acquired.
+                Long start=store.id("""
+                        SELECT (SELECT coalesce((
+                            SELECT c.item_ids[edge.pos]
+                            FROM generate_subscripts(c.wish_ids,1) AS edge(pos)
+                            JOIN @krug@.wishes current_wish ON current_wish.id=c.wish_ids[edge.pos]
+                            JOIN @krug@.wishes incoming ON incoming.id=c.wish_ids[
+                                CASE WHEN edge.pos=1 THEN cardinality(c.wish_ids) ELSE edge.pos-1 END]
+                            WHERE current_wish.category_id IS NULL AND incoming.category_id IS NOT NULL
+                            ORDER BY edge.pos LIMIT 1
+                        ),c.item_ids[1])
+                        FROM @krug@.krug_search_cycles(?,?,?,1,true) c)
+                        """,id,settings.tolerance(),settings.maxItems());
+                if (start!=null && attempted.add(start))
                     transactions.executeWithoutResult(tx -> store.propose(start,settings.tolerance(),settings.maxItems(),settings.confirmationHours()));
             } catch (RuntimeException error) {
                 LOG.warn("Автоматический подбор отложен для вещи {}",id,error);

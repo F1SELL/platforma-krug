@@ -33,7 +33,8 @@ VALUES (-16101,-16001,-16002,-16002,NULL,'ACTIVE',now()-interval '2 days'),
        (-16109,-16009,-16005,-16005,NULL,'ACTIVE',now()),
        -- X и Z могут выбрать друг друга и по категории, и по конкретной вещи.
        (-16125,-16005,-16006,-16007,'GOOD','ACTIVE',now()),
-       (-16117,-16007,-16005,NULL,'GOOD','ACTIVE',now()-interval '1 day');
+       (-16117,-16007,-16005,NULL,'GOOD','ACTIVE',now()-interval '1 day'),
+       (-16118,-16007,-16005,NULL,'NEW','ACTIVE',now()-interval '4 days');
 
 -- Для проверки двух параллельных сессий на отдельной локальной БД:
 -- psql -v krug_concurrency_fixture=1 -f 16_проверка_открытого_обмена.sql
@@ -131,7 +132,7 @@ BEGIN
     -- У C вместо явной цели появляется новый свободный маркер. Два свободных
     -- участника также могут войти в один цикл, а новый wish_id меняет идентичность.
     UPDATE wishes SET status='CANCELLED' WHERE id=-16103;
-    INSERT INTO wishes(id,item_id,status) VALUES (-16123,-16003,'ACTIVE');
+    INSERT INTO wishes(id,item_id,status,created_at) VALUES (-16123,-16003,'ACTIVE',clock_timestamp());
     new_offer := propose_exchange(-16001,20,6);
     IF new_offer IS NULL OR (SELECT count(*) FROM item_reservations WHERE chain_id=new_offer) <> 4
        OR (SELECT count(*) FROM v_chain_links WHERE chain_id=new_offer AND wish_id IN (-16102,-16123)) <> 2 THEN
@@ -171,16 +172,65 @@ BEGIN
        OR propose_exchange(-16007,20,2) IS NOT NULL THEN
         RAISE EXCEPTION 'Repeated identical cycle via old alternative wishes';
     END IF;
+    -- При смене состояния X другое старое желание Z (-16118) становится
+    -- лучшим. Физические направления остались прежними, повтор недопустим.
+    UPDATE items SET condition='NEW' WHERE id=-16005;
+    IF EXISTS (SELECT 1 FROM find_exchange_cycles(-16005,20,2) WHERE -16007=ANY(item_ids))
+       OR EXISTS (SELECT 1 FROM find_exchange_cycles(-16007,20,2))
+       OR propose_exchange(-16007,20,2) IS NOT NULL THEN
+        RAISE EXCEPTION 'Re-ranking old wishes repeated a rejected physical cycle';
+    END IF;
+    UPDATE items SET condition='GOOD' WHERE id=-16005;
+
+    -- Пользователь добавил новое подходящее желание после отказа, оставив
+    -- старые. Новое имеет худший приоритет, но разрешает повторное рассмотрение.
+    INSERT INTO wishes (id,item_id,category_id,target_item_id,desired_condition,status,created_at)
+    VALUES (-16126,-16007,-16005,-16005,'DAMAGED','ACTIVE',clock_timestamp());
+    SELECT * INTO cycle FROM find_exchange_cycles(-16005,20,2) WHERE -16007=ANY(item_ids);
+    IF cycle.wish_ids IS DISTINCT FROM ARRAY[-16125,-16126]::bigint[]
+       OR cycle.receiving_wish_id IS DISTINCT FROM -16126
+       OR cycle.receiving_wish_at IS DISTINCT FROM (SELECT created_at FROM wishes WHERE id=-16126) THEN
+        RAISE EXCEPTION 'Added lower-priority wish did not reopen the cycle: %',cycle;
+    END IF;
+    SELECT * INTO cycle FROM find_exchange_cycles(-16007,20,2);
+    IF cycle.wish_ids IS DISTINCT FROM ARRAY[-16126,-16125]::bigint[]
+       OR cycle.receiving_wish_id IS DISTINCT FROM -16125 THEN
+        RAISE EXCEPTION 'Added wish not selected after rotating the cycle: %',cycle;
+    END IF;
+    new_offer := propose_exchange(-16005,20,2);
+    IF new_offer IS NULL OR NOT EXISTS (SELECT 1 FROM v_chain_links WHERE chain_id=new_offer AND wish_id=-16126)
+       OR (SELECT count(*) FROM wishes WHERE id IN (-16107,-16117,-16118) AND status='ACTIVE') <> 3 THEN
+        RAISE EXCEPTION 'Added wish did not permit a new proposal with older wishes still active';
+    END IF;
+    PERFORM record_exchange_decision(new_offer,-16007,false);
+    IF EXISTS (SELECT 1 FROM find_exchange_cycles(-16005,20,2) WHERE -16007=ANY(item_ids))
+       OR propose_exchange(-16007,20,2) IS NOT NULL THEN
+        RAISE EXCEPTION 'An already rejected newly added wish permitted another proposal';
+    END IF;
+
     alternative := propose_exchange(-16005,20,2);
     IF alternative IS NULL OR NOT EXISTS (
         SELECT 1 FROM v_chain_links WHERE chain_id=alternative AND wish_id=-16108
     ) THEN
         RAISE EXCEPTION 'Did not continue to a different directed pair after refusal';
     END IF;
-    PERFORM record_exchange_decision(alternative,-16008,false);
-    UPDATE wishes SET status='CANCELLED' WHERE id IN (-16107,-16117,-16108,-16106);
-    INSERT INTO wishes (id,item_id,category_id,target_item_id,desired_condition,status)
-    VALUES (-16127,-16007,-16005,-16005,'GOOD','ACTIVE');
+    -- Административная отмена без ответа участника освобождает вещи, но не
+    -- исключает такой же цикл. После отказа участника новый цикл уже исключён.
+    -- Даже если администратор указал причину теми же словами, что и система.
+    PERFORM krug_cancel_pending_offer(alternative,'Участник отказался');
+    INSERT INTO audit_log(action_code,entity_type,entity_id,result)
+    VALUES ('CANCELLATION_REQUEST','exchange_chains',alternative,'SUCCESS');
+    IF EXISTS (SELECT 1 FROM item_reservations WHERE chain_id=alternative) THEN
+        RAISE EXCEPTION 'Administrative cancellation did not release reservations';
+    END IF;
+    new_offer := propose_exchange(-16005,20,2);
+    IF new_offer IS NULL OR NOT EXISTS (SELECT 1 FROM v_chain_links WHERE chain_id=new_offer AND wish_id=-16108) THEN
+        RAISE EXCEPTION 'Administrative cancellation suppressed the same cycle';
+    END IF;
+    PERFORM record_exchange_decision(new_offer,-16008,false);
+    UPDATE wishes SET status='CANCELLED' WHERE id IN (-16107,-16117,-16118,-16126,-16108,-16106);
+    INSERT INTO wishes (id,item_id,category_id,target_item_id,desired_condition,status,created_at)
+    VALUES (-16127,-16007,-16005,-16005,'GOOD','ACTIVE',clock_timestamp());
     new_offer := propose_exchange(-16005,20,2);
     IF new_offer IS NULL OR NOT EXISTS (SELECT 1 FROM v_chain_links WHERE chain_id=new_offer AND wish_id=-16127) THEN
         RAISE EXCEPTION 'New explicit wish did not permit a new proposal';

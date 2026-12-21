@@ -76,11 +76,12 @@ def prepare(path, synthetic):
     recovery=[101,102]
     if synthetic:
         # Item 101 is scanned first but its wish for 102 is newer than 103's.
-        # An open owner of 102 must receive the older compatible request.
+        # Its second interest has no match. The open owner of 102 must
+        # receive the older compatible category request from 103.
         sql("""BEGIN;
             UPDATE wishes SET status='CANCELLED' WHERE item_id IN (101,102) AND status='ACTIVE';
             INSERT INTO wishes(item_id,category_id,target_item_id,status)
-            VALUES (101,12,102,'ACTIVE'),(102,NULL,NULL,'ACTIVE');
+            VALUES (101,12,102,'ACTIVE'),(101,125,NULL,'ACTIVE'),(102,NULL,NULL,'ACTIVE');
             COMMIT;""")
         recovery=[102,103]
     path.write_text(json.dumps({'items':items,'expired':due[0]['id'],'recovery':recovery},ensure_ascii=False))
