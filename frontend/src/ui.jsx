@@ -35,7 +35,8 @@ async function request(path, method = 'GET', body) {
   const headers = {Accept:'application/json'};
   let data;
   if (method !== 'GET') {
-    const csrf = await fetch(appPath('/api/auth/csrf')).then(r=>r.json());
+    const csrf = await request('/api/auth/csrf');
+    if (!csrf?.headerName || !csrf.token) throw new Error('Войдите снова и повторите действие');
     headers[csrf.headerName] = csrf.token;
     if (body instanceof FormData) data = body;
     else if (body != null) {
@@ -43,13 +44,24 @@ async function request(path, method = 'GET', body) {
       data = JSON.stringify(body);
     }
   }
-  const response = await fetch(appPath(path),{method,headers,body:data});
+  let response;
+  try { response=await fetch(appPath(path),{method,headers,body:data}); }
+  catch { throw new Error('Нет связи с сервером. Проверьте подключение и повторите попытку.'); }
   if (response.status === 401 || response.redirected && new URL(response.url).pathname === appPath('/login')) {
     window.location.assign(appPath('/login'));
     throw new Error('Войдите снова');
   }
-  const result = response.headers.get('Content-Type')?.includes('json') ? await response.json() : null;
-  if (!response.ok) throw new Error(result?.detail ?? result?.message ?? 'Операцию выполнить не удалось');
+  let result;
+  if (response.headers.get('Content-Type')?.includes('json')) {
+    try { result=await response.json(); } catch { result=null; }
+  }
+  if (!response.ok || (method==='GET' && result==null)) {
+    const fallback=response.status===403?'У вас нет доступа к этому действию':
+      response.status===404?'Запись не найдена':'Не удалось получить ответ сервера. Повторите попытку.';
+    const error=new Error(result?.detail || result?.message || fallback);
+    error.status=response.status;
+    throw error;
+  }
   return result;
 }
 export {request};
@@ -57,20 +69,34 @@ export const post = (path, body) => request(path,'POST',body);
 
 export function useData(path, revision) {
   const [state,setState] = useState({data:null,path:null});
+  const [attempt,setAttempt]=useState(0);
   useEffect(()=>{
-    if (!path) return;
+    if (!path) { setState({path:null,data:null}); return; }
     let active = true;
     setState(previous=>previous.path===path && previous.data!=null
-      ? {...previous,refreshing:true} : {path,loading:true,data:null});
-    request(path).then(data=>active && setState({path,data}), error=>active && setState({path,error:error.message}));
+      ? {path,data:previous.data,refreshing:true} : {path,loading:true,data:null});
+    request(path).then(data=>{
+      if (active) setState({path,data});
+    },error=>{
+      if (!active) return;
+      const transient=!error.status || error.status>=500;
+      setState(previous=>({path,error:error.message,
+        data:transient && previous.path===path?previous.data:null}));
+    });
     return ()=>{active=false;};
-  },[path,revision]);
-  return state.path===path ? state : {loading:true,data:null};
+  },[path,revision,attempt]);
+  return {...(state.path===path ? state : {loading:!!path,data:null}),retry:()=>setAttempt(n=>n+1)};
 }
 export function Result({state,children}) {
-  if (state.error) return <p className="alert" role="alert">{state.error}</p>;
-  if (state.loading || state.data == null) return <p className="loading" role="status"><LoaderCircle size={18} aria-hidden="true"/>Загрузка…</p>;
-  return children(state.data);
+  if (state.loading || (!state.error && state.data==null))
+    return <p className="loading" role="status"><LoaderCircle size={18} aria-hidden="true"/>Загрузка…</p>;
+  return <>
+    {state.error && <div className="alert retry-row" role="alert">
+      <span>{state.data!=null && 'Данные могли устареть. '}{state.error}</span>
+      {state.retry && <button type="button" className="secondary" onClick={state.retry}>Повторить</button>}
+    </div>}
+    {state.data!=null && children(state.data)}
+  </>;
 }
 export function Status({value}) {
   const tone = ['FAILED','BLOCKED','REJECTED','CANCELLED','DAMAGED','EXPIRED','OFFER_EXPIRED'].includes(value) ? 'warn' :
@@ -101,20 +127,16 @@ function decode(form,fields) {
   for (const f of fields) {
     const value = form.get(f.name);
     if (f.type === 'checkbox') data[f.name]=value === 'on';
-    else if (value === '') data[f.name]=null;
+    else if (value === '' || value==null) data[f.name]=null;
     else if (f.as === 'boolean') data[f.name]=value==='true';
     else if (f.type === 'number' || f.as === 'number') data[f.name]=Number(value);
     else if (f.type === 'datetime-local') data[f.name]=new Date(value).toISOString();
-    else if (f.as === 'ids') {
-      const ids = String(value).split(/[\s,]+/).filter(Boolean).map(Number);
-      if (!ids.length || ids.some(id=>!Number.isSafeInteger(id)||id<1)) throw new Error('Перечислите номера через запятую');
-      data[f.name]=ids;
-    } else data[f.name]=value;
+    else data[f.name]=value;
   }
   return data;
 }
 
-export function Form({fields,button,submit,children,after,reset=false,className=""}) {
+export function Form({fields,button,submit,children,after,reset=false,className="",disabled=false}) {
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState('');
   async function send(event) {
@@ -141,7 +163,7 @@ export function Form({fields,button,submit,children,after,reset=false,className=
       }</label>;
     })}</div>
     {children}{error && <p className="alert" role="alert">{error}</p>}
-    <button disabled={busy}>{busy ? 'Выполняется…' : button}</button>
+    <button disabled={busy||disabled}>{busy ? 'Выполняется…' : button}</button>
   </form>;
 }
 export function Action({children,run,after}) {

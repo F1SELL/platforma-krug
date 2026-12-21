@@ -55,8 +55,7 @@ public class MediaService {
         Long disputeId=null;
         switch (target) {
             case ITEM -> {
-                if (!"DRAFT".equals(catalog.lockOwned(actor,id).get("availability_status")))
-                    throw conflict("Фотографии меняются в черновике");
+                CatalogService.requireEditableDraft(catalog.lockOwned(actor,id));
                 item=id;
             }
             case ACCEPTANCE -> {

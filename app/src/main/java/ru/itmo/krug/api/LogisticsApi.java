@@ -39,8 +39,10 @@ class LogisticsApi {
     @Operation(summary="Мои передачи. Для сотрудников mine=false открывает общую очередь по пунктам")
     List<Map<String,Object>> queue(Authentication a,@RequestParam(required=false) Integer pointId,
                                   @RequestParam(required=false) String status,@RequestParam(defaultValue="0") @Min(0) int offset,
-                                  @RequestParam(defaultValue="false") boolean mine) {
-        return service.queue(participant.get(a),pointId,status,offset,mine);
+                                  @RequestParam(defaultValue="false") boolean mine,
+                                  @RequestParam(defaultValue="false") boolean dispatch,
+                                  @RequestParam(required=false) Integer destinationId) {
+        return service.queue(participant.get(a),pointId,status,offset,mine,dispatch,destinationId);
     }
 
     @GetMapping("/transfers/{id}")

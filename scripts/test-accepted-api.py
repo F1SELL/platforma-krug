@@ -61,11 +61,12 @@ class Browser:
     def post(self, path, body=None, expected=200):
         return self.request("POST", path, body, expected)
 
-    def upload(self, path):
+    def upload(self, path, expected=201):
         boundary = "krug-" + uuid4().hex
         raw = (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="demo.png"\r\n'
                "Content-Type: image/png\r\n\r\n").encode() + PNG + f"\r\n--{boundary}--\r\n".encode()
-        return self.request("POST",path,expected=201,raw=raw,content_type=f"multipart/form-data; boundary={boundary}")["id"]
+        result=self.request("POST",path,expected=expected,raw=raw,content_type=f"multipart/form-data; boundary={boundary}")
+        return result["id"] if expected==201 else result
 
 
 def wait_ready():
@@ -133,6 +134,13 @@ def create_items(admin,owners):
         photo=browser.upload(f"/api/items/{item_id}/photos")
         assert browser.request("GET",f"/api/photos/{photo}")==PNG
         browser.post(f"/api/items/{item_id}/submit",expected=204)
+        browser.upload(f"/api/items/{item_id}/photos",expected=409)
+        assert browser.request("GET",f"/api/items/{item_id}")["item"]["submitted_for_review"]
+        if number==4:
+            admin.post(f"/api/items/{item_id}/moderation",{"approved":False,"value":95,"note":"Уточните описание"},204)
+            rejected=browser.request("GET",f"/api/items/{item_id}")["item"]
+            assert not rejected["submitted_for_review"] and rejected["exchange_value"]==100
+            browser.post(f"/api/items/{item_id}/submit",{"description":"Дополненное описание"},204)
         pending=admin.request("GET",f"/api/items/search?pending=true&query={stamp}")
         assert any(row["id"]==item_id for row in pending["items"])
         browser.post(f"/api/items/{item_id}/moderation",{"approved":True,"value":100},403)
@@ -245,6 +253,13 @@ def main():
     assert lead.request("GET",f"/api/exchanges/cycles/{start}?maxItems=4")[0]["itemIds"]==item_ids
     chain=lead.post(f"/api/exchanges/proposals/{start}",scan)["chainId"]
     assert chain
+    admin.request("PUT","/api/admin/participants/4/roles/PARTICIPANT",{"assigned":False},409)
+    lead.request("PATCH","/api/profile",{"fullName":"Участник 4","pickupPointId":None},409)
+    before=lead.request("GET","/api/profile")["profile"]
+    lead.request("PATCH","/api/profile",{"fullName":"Участник 4"},204)
+    after=lead.request("GET","/api/profile")["profile"]
+    assert all(before[key]==after[key] for key in ("phone","default_pickup_point_id"))
+    assert lead.request("GET","/api/auth/me")["pickupPointId"]==before["default_pickup_point_id"]
     assert lead.request("GET","/api/exchanges/reminders")["consents"] >= 1
     assert lead.post(f"/api/exchanges/proposals/{start}",scan)["chainId"] is None
     operator.post(f"/api/exchanges/{chain}/decision",{"accepted":True},403)
@@ -270,10 +285,16 @@ def main():
         tid=transfer["id"]
         operator.post(f"/api/transfers/{tid}/intake",{"condition":"GOOD","accepted":True},204)
         routes.setdefault((transfer["source_pickup_point_id"],transfer["destination_pickup_point_id"]),[]).append(tid)
+    assert all(t["intake_accepted"] for t in operator.request("GET",f"/api/exchanges/{chain}")["transfers"])
     for (origin,destination),ids in routes.items():
         if origin==destination:
             continue
+        eligible=f"/api/transfers?dispatch=true&pointId={origin}&destinationId={destination}"
+        lead.request("GET",eligible,expected=403)
+        assert set(ids)<={row["id"] for row in operator.request("GET",eligible)}
+        operator.post("/api/shipments",{"origin":pid,"destination":destination,"transferIds":ids},409)
         shipment=operator.post("/api/shipments",{"origin":origin,"destination":destination,"transferIds":ids},201)["id"]
+        assert not set(ids).intersection(row["id"] for row in operator.request("GET",eligible))
         operator.post(f"/api/shipments/{shipment}/status",{"status":"IN_TRANSIT"},204)
         operator.post(f"/api/shipments/{shipment}/status",{"status":"ARRIVED"},204)
     admin.post(f"/api/exchanges/{chain}/complete",expected=409)
@@ -285,6 +306,7 @@ def main():
         operator.post(f"/api/transfers/{tid}/handover",{"code":wrong,"accepted":True},422)
         assert operator.post(f"/api/transfers/{tid}/handover",{"code":code,"accepted":True})["accepted"]
         operator.post(f"/api/transfers/{tid}/handover",{"code":code,"accepted":True},409)
+    admin.post(f"/api/exchanges/{chain}/cancel",{"reason":"Все вещи получены"},409)
     admin.post(f"/api/exchanges/{chain}/complete",expected=204)
     detail=lead.request("GET",f"/api/exchanges/{chain}")
     assert detail["chain"]["status"]=="COMPLETED" and detail["reservations"]==[]
@@ -299,13 +321,20 @@ def main():
     outsider.request("GET",f"/api/photos/{photo}",expected=403)
     print("UC-01, UC-02, UC-04: catalogue, reservations, consent, intake, shipments, codes, completion")
     claim=lead.post("/api/disputes",{"chainId":chain,"type":"CLAIM","reason":"Проверка арбитража"},201)["id"]
+    assert any(r["id"]==chain for r in lead.request("GET","/api/exchanges?section=claimable"))
     proof=lead.upload(f"/api/disputes/{claim}/photos")
+    preview=arbiter.request("GET",f"/api/disputes/{claim}")
+    assert preview["dispute"]["can_take"] and not preview["photos"]
+    arbiter.request("GET",f"/api/photos/{proof}",expected=403)
     Browser(1).request("GET",f"/api/photos/{proof}",expected=403)
     admin.post(f"/api/disputes/{claim}/assign",{"arbiterId":9},204)
     assert arbiter.request("GET",f"/api/photos/{proof}")==PNG
     arbiter.post(f"/api/disputes/{claim}/resolve",{"outcome":"COMPENSATE","explanation":"Проверено по акту","compensation":10},204)
     admin.post(f"/api/disputes/{claim}/settle",expected=409)
+    assert lead.request("GET",f"/api/disputes/{claim}")["dispute"]["can_appeal"]
     appeal=lead.post(f"/api/disputes/{claim}/appeal",{"reason":"Пересмотр"},201)["id"]
+    assert not lead.request("GET",f"/api/disputes/{claim}")["dispute"]["can_appeal"]
+    assert not arbiter.request("GET",f"/api/disputes/{appeal}")["dispute"]["can_vote"]
     arbiter.post(f"/api/disputes/{appeal}/votes",{"decision":"UPHOLD"},403)
     for number in (1,2):
         admin.request("PUT",f"/api/admin/participants/{number}/roles/ARBITER",{"assigned":True},204)
@@ -332,6 +361,7 @@ def main():
     work=operator.request("GET",f"/api/exchanges/{replacement}")["transfers"][0]["id"]
     operator.post(f"/api/transfers/{work}/intake",{"condition":"GOOD","accepted":True},204)
     assert not admin.post(f"/api/exchanges/{replacement}/cancel",{"reason":"Отмена после сдачи"})["completed"]
+    lead.post("/api/disputes",{"chainId":replacement,"type":"CLAIM","reason":"Идёт возврат"},409)
     assert len(lead.request("GET",f"/api/exchanges/{replacement}")["reservations"])==4
     operator.post(f"/api/transfers/{work}/return",{"note":"Вещь возвращена отправителю"},204)
     finished=lead.request("GET",f"/api/exchanges/{replacement}")

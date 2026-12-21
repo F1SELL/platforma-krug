@@ -115,14 +115,14 @@ class ExchangeMaintenance {
                         JOIN @krug@.pickup_points p ON p.id=t.destination_pickup_point_id
                         LEFT JOIN @krug@.shipments s ON s.id=t.shipment_id
                         LEFT JOIN @krug@.link_intake_records a ON a.transfer_id=t.id AND a.outcome='ACCEPTED'
-                        WHERE t.delivery_status='READY_FOR_PICKUP'
+                        WHERE t.delivery_status='READY_FOR_PICKUP' AND t.final_outcome IS NULL AND NOT t.return_required
                     )
                     UPDATE @krug@.transfers t SET storage_fee_due=t.storage_fee_due + c.storage_fee_per_day *
                         floor(extract(epoch FROM (now()-c.charged_until))/86400),
                         storage_charged_until=c.charged_until+
                         interval '1 day' * floor(extract(epoch FROM (now()-c.charged_until))/86400)
                     FROM chargeable c WHERE t.id=c.id AND t.delivery_status='READY_FOR_PICKUP'
-                        AND c.charged_until<=now()-interval '24 hours'
+                        AND t.final_outcome IS NULL AND NOT t.return_required AND c.charged_until<=now()-interval '24 hours'
                     """);
             accounts.reconcileAccounts(null);
         });

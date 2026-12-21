@@ -1,6 +1,7 @@
 import React, {useState} from 'react';
-import {ArrowDown,ImageOff,Repeat2} from 'lucide-react';
-import {Action,appPath,date,desc,Disclosure,field,Form,Grid,label,money,note,number,Pager,Panel,Photos,pickupPointLabel,post,positiveId,required,Result,rowsTime,select,Status,Upload,useData,yesNo,conditions} from './ui.jsx';
+import {ArrowDown,ChevronDown,ImageOff,Repeat2} from 'lucide-react';
+import {Action,appPath,date,desc,Disclosure,field,Form,Grid,label,money,note,number,Pager,Panel,Photos,pickupPointLabel,post,positiveId,required,Result,rowsTime,select,Status,Upload,useData,conditions} from './ui.jsx';
+import './exchange.css';
 
 const sections=[['new','Новые предложения'],['pending','Ждут моего ответа'],['active','В исполнении'],['history','История']];
 const emptyExchanges={new:'Когда найдётся подходящий обмен, здесь появится предложение.',
@@ -102,7 +103,7 @@ function cancellationText(chain,participants) {
   if (chain.cancel_reason) return 'Обмен отменяется. Принятые вещи нужно вернуть.';
   return null;
 }
-function DecisionActions({id,env,disabled}) {
+function DecisionActions({id,env,disabled,canAccept}) {
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState('');
   async function answer(accepted) {
@@ -115,7 +116,7 @@ function DecisionActions({id,env,disabled}) {
   }
   return <>
     <div className="row exchange-actions">
-      <button disabled={busy||disabled} onClick={()=>answer(true)}>Принять обмен</button>
+      <button disabled={busy||disabled||!canAccept} onClick={()=>answer(true)}>Принять обмен</button>
       <button className="secondary" disabled={busy||disabled} onClick={()=>answer(false)}>Отказаться</button>
     </div>
     {error && <p className="alert" role="alert">{error}</p>}
@@ -131,11 +132,12 @@ function ExchangeDetail({id,env}) {
     const accepted=participants.filter(p=>p.decision_status==='ACCEPTED').length;
     const ordered=cycleOrder(links,env.actor.id);
     const who=id=>id===env.actor.id?'Вы':participants.find(p=>p.participant_id===id)?.display_name??'Участник';
-    const canComplete=chain.status==='IN_PROGRESS'&&!chain.cancel_reason&&!chain.has_open_disputes&&transfers.length===links.length&&transfers.length>0&&
-      transfers.every(t=>t.delivery_status==='RECEIVED'&&t.final_outcome==='COMPLETED'&&!t.return_required&&Number(t.storage_fee_due)===0);
-    const canCancel=awaiting||(active&&!chain.cancel_reason&&!chain.has_open_disputes&&!transfers.some(t=>t.delivery_status==='IN_TRANSIT'));
+    const allDelivered=transfers.length===links.length&&transfers.length>0&&transfers.every(t=>t.delivery_status==='RECEIVED');
+    const canComplete=chain.status==='IN_PROGRESS'&&!chain.cancel_reason&&!chain.has_open_disputes&&allDelivered&&
+      transfers.every(t=>t.final_outcome==='COMPLETED'&&!t.return_required&&Number(t.storage_fee_due)===0);
+    const canCancel=awaiting||(active&&!allDelivered&&!chain.cancel_reason&&!chain.has_open_disputes&&!transfers.some(t=>t.delivery_status==='IN_TRANSIT'));
     const claimDeadline=chain.claim_deadline??(chain.completed_at?new Date(Date.parse(chain.completed_at)+86400000):null);
-    const canClaim=(active||chain.status==='COMPLETED')&&(!claimDeadline||Date.parse(claimDeadline)>=Date.now());
+    const canClaim=!chain.cancel_reason&&(active||chain.status==='COMPLETED')&&(!claimDeadline||Date.parse(claimDeadline)>=Date.now());
     return <>
       <div className="meta"><Status value={exchangeStatus(chain)}/>
         {awaiting && <span>Ответ до {date(chain.confirmation_deadline)}</span>}
@@ -151,8 +153,14 @@ function ExchangeDetail({id,env}) {
         <progress value={accepted} max={participants.length||1} aria-label="Согласия участников"/>
         {mine?.decision_status==='ACCEPTED'&&<p className="muted">Вы приняли обмен. Ждём остальных участников.</p>}
         {env.has('PARTICIPANT')&&mine?.decision_status==='PENDING'&&<>
-          <p>Проверьте, где будете сдавать и получать вещи. <a href="#profile" onClick={e=>{e.preventDefault();env.go('profile');}}>Выбрать пункт выдачи</a></p>
-          <DecisionActions id={id} env={env} disabled={detail.refreshing}/>
+          <div className="confirmation-point">
+            <strong>Ваш пункт сдачи и получения</strong>
+            {env.pickupReady&&env.pickupPoint?<p>{pickupPointLabel(env.pickupPoint)}</p>:
+              <p>{env.pickupReady?'Выберите действующий пункт выдачи, чтобы принять обмен.':'Пункт выдачи пока не проверен.'}</p>}
+            <a href="#profile" onClick={e=>{e.preventDefault();env.go('profile',null,null,{returnTo:{page:'exchanges',focus:id}});}}>
+              {env.pickupPoint?'Изменить пункт выдачи':'Выбрать пункт выдачи'}</a>
+          </div>
+          <DecisionActions id={id} env={env} disabled={detail.refreshing} canAccept={env.pickupReady&&Boolean(env.pickupPoint)}/>
         </>}
       </div>}
       <h3>Что участники отдают и получают</h3>
@@ -193,7 +201,9 @@ function transferTask(t,actorId) {
   const sender=t.sender_id===actorId, receiver=t.recipient_id===actorId;
   if (t.return_required) return sender?'Заберите вещь в пункте сдачи':'Оформляется возврат отправителю';
   if (t.final_outcome||t.delivery_status==='RECEIVED') return null;
-  if (sender&&t.delivery_status==='NOT_STARTED'&&!t.intake_accepted) return 'Принесите вещь в пункт сдачи';
+  if (sender&&t.can_intake) return 'Принесите вещь в пункт сдачи';
+  if (t.chain_has_open_disputes&&t.delivery_status==='NOT_STARTED') return t.intake_accepted?
+    'Отправление приостановлено до решения претензии':'Приёмка приостановлена до решения претензии';
   if (receiver&&t.can_pickup) return 'Получите код выдачи и заберите вещь';
   if (receiver&&t.delivery_status==='READY_FOR_PICKUP') return t.chain_has_open_disputes?'Выдача приостановлена до решения претензии':'Дождитесь готовности всех вещей обмена';
   if (t.delivery_status==='FAILED') return 'Уточните состояние передачи в пункте выдачи';
@@ -205,7 +215,7 @@ function transferPlace(t,actorId,env) {
 function collectionDeadlineText(t) {
   return t.collection_deadline?`Сдать до ${date(t.collection_deadline)}`:'Срок сдачи не установлен';
 }
-const claimableStatus=t=>['CONFIRMED','IN_PROGRESS','COMPLETED'].includes(t.chain_status);
+const claimableStatus=t=>!t.chain_cancelling&&['CONFIRMED','IN_PROGRESS','COMPLETED'].includes(t.chain_status);
 const claimDeadlineExpired=t=>Boolean(t.claim_deadline)&&Date.parse(t.claim_deadline)<Date.now();
 function claimDeadlineText(t) {
   if (!t.claim_deadline) return t.chain_status==='COMPLETED'?'Срок подачи претензии не установлен':
@@ -257,8 +267,7 @@ function TransferDetail({id,env}) {
     const receiver=t.recipient_id===env.actor.id;
     const sender=t.sender_id===env.actor.id;
     const operator=env.has('OPERATOR');
-    const active=['CONFIRMED','IN_PROGRESS'].includes(t.chain_status);
-    const canIntake=operator&&active&&!t.intake_accepted&&t.delivery_status==='NOT_STARTED';
+    const canIntake=operator&&t.can_intake;
     const canReturn=operator&&t.return_required&&t.delivery_status!=='IN_TRANSIT';
     const claimRole=(env.has('PARTICIPANT')&&(receiver||sender))||operator||env.has('ADMIN');
     const showClaimDeadline=claimRole&&claimableStatus(t);
@@ -285,17 +294,8 @@ function TransferDetail({id,env}) {
       {canReturn&&<Disclosure title="Вернуть вещь отправителю">
         <Form fields={[note('note','Сведения о возврате',required)]} button="Записать возврат" submit={b=>post(`/api/transfers/${id}/return`,b)} after={()=>env.changed('Возврат записан')}/>
       </Disclosure>}
-      {canIntake&&<Disclosure title="Оформить приёмку">
-        <Form fields={[select('condition','Фактическое состояние',conditions,required),
-          select('accepted','Принять вещь',yesNo,{...required,as:'boolean'}),note('note','Замечание или причина отказа')]}
-          button="Записать акт" submit={b=>post(`/api/transfers/${id}/intake`,b)} after={()=>env.changed('Акт записан')}/>
-      </Disclosure>}
-      {operator&&t.can_pickup&&<Disclosure title="Выдать или оформить отказ">
-        <Form fields={[field('code','Восьмизначный код',{...required,pattern:'[0-9]{8}'}),
-          select('accepted','Получатель принимает вещь',yesNo,{...required,as:'boolean'}),note('reason','Причина отказа')]}
-          button="Подтвердить выдачу" submit={b=>post(`/api/transfers/${id}/handover`,b)}
-          after={r=>r.disputeId ? env.go('disputes',r.disputeId,'Отказ оформлен, претензия открыта') : env.changed(r.message ?? 'Вещь выдана')}/>
-      </Disclosure>}
+      {canIntake&&<Disclosure title="Оформить приёмку"><IntakeForm id={id} env={env}/></Disclosure>}
+      {operator&&t.can_pickup&&<Disclosure title="Выдать или оформить отказ"><HandoverForm id={id} env={env}/></Disclosure>}
       {canClaim&&<button className="secondary" onClick={()=>env.go('disputes',null,null,{chainId:t.chain_id,transferId:id})}>Претензия по передаче</button>}
       {receiver&&env.has('PARTICIPANT')&&Number(t.storage_fee_due)>0&&<Action run={()=>post(`/api/transfers/${id}/storage-payment`)}
         after={()=>env.changed('Хранение оплачено')}>Оплатить хранение ({t.storage_fee_due} баллов)</Action>}
@@ -304,27 +304,103 @@ function TransferDetail({id,env}) {
     </>;
   }}</Result></Panel>;
 }
+function IntakeForm({id,env}) {
+  const [accepted,setAccepted]=useState('');
+  return <Form fields={[select('condition','Фактическое состояние',conditions,required),
+    select('accepted','Решение по приёмке',[['true','Принять вещь'],['false','Отказать в приёмке']],
+      {...required,as:'boolean',value:accepted,onChange:e=>setAccepted(e.target.value)}),
+    note('note',accepted==='false'?'Причина отказа':'Замечание',{required:accepted==='false'})]}
+    button={accepted==='true'?'Принять вещь':accepted==='false'?'Отказать в приёмке':'Сохранить результат приёмки'}
+    submit={b=>post(`/api/transfers/${id}/intake`,b)} after={()=>env.changed(accepted==='true'?'Приёмка подтверждена':'Отказ в приёмке записан')}/>;
+}
+function HandoverForm({id,env}) {
+  const [accepted,setAccepted]=useState('');
+  return <Form fields={[field('code','Восьмизначный код',{...required,pattern:'[0-9]{8}'}),
+    select('accepted','Решение получателя',[['true','Получатель принимает вещь'],['false','Получатель отказывается']],
+      {...required,as:'boolean',value:accepted,onChange:e=>setAccepted(e.target.value)}),
+    ...(accepted==='false'?[note('reason','Причина отказа',required)]:[])]}
+    button={accepted==='true'?'Выдать вещь':accepted==='false'?'Зафиксировать отказ':'Сохранить результат выдачи'}
+    submit={b=>post(`/api/transfers/${id}/handover`,b)}
+    after={r=>r.disputeId ? env.go('disputes',r.disputeId,'Отказ оформлен, претензия открыта') : env.changed(r.message ?? 'Вещь выдана')}/>;
+}
+const shipmentActions={IN_TRANSIT:'Отправить рейс',CANCELLED:'Отменить рейс',ARRIVED:'Подтвердить прибытие',INCIDENT:'Зафиксировать инцидент'};
+function ShipmentStatusForm({route,env}) {
+  const [status,setStatus]=useState('');
+  const choices=(route.status==='PLANNED'?['IN_TRANSIT','CANCELLED']:['ARRIVED','INCIDENT']).map(value=>[value,shipmentActions[value]]);
+  return <Form fields={[select('status','Действие с рейсом',choices,{...required,value:status,onChange:e=>setStatus(e.target.value)}),
+    ...(status==='INCIDENT'?[note('reason','Описание происшествия',required)]:[note('reason','Комментарий')])]}
+    button={shipmentActions[status]??'Выполнить действие'} submit={b=>post(`/api/shipments/${route.id}/status`,b)} after={()=>env.changed('Рейс обновлён')}/>;
+}
+function ShipmentPlanner({env,onCreated}) {
+  const [origin,setOrigin]=useState('');
+  const [destination,setDestination]=useState('');
+  const [plannedAt,setPlannedAt]=useState('');
+  const [page,setPage]=useState(0);
+  const [selected,setSelected]=useState([]);
+  const [busy,setBusy]=useState(false);
+  const [error,setError]=useState('');
+  const validRoute=origin&&destination&&origin!==destination;
+  const candidates=useData(validRoute?'/api/transfers?'+new URLSearchParams({dispatch:true,pointId:origin,destinationId:destination,offset:page*50}):null,env.exchangeRevision);
+  function changeRoute(set,value) {
+    set(value);setSelected([]);setPage(0);setError('');
+  }
+  function toggle(t,checked) {
+    setSelected(previous=>checked?(previous.length<50&&!previous.some(row=>row.id===t.id)?[...previous,t]:previous):previous.filter(row=>row.id!==t.id));
+  }
+  async function create() {
+    if (!validRoute||!selected.length||busy) return;
+    setBusy(true);setError('');
+    try {
+      const shipment=await post('/api/shipments',{origin:Number(origin),destination:Number(destination),
+        plannedAt:plannedAt?new Date(plannedAt).toISOString():null,transferIds:selected.map(t=>t.id)});
+      setSelected([]);setPage(0);setPlannedAt('');
+      onCreated(shipment.id);
+    } catch (e) {setError(e.message);}
+    finally {setBusy(false);}
+  }
+  const points=env.points.map(p=><option value={p.id} key={p.id}>{pickupPointLabel(p)}</option>);
+  return <div className="form shipment-planner">
+    <div className="fields">
+      <label>Пункт отправления<select value={origin} disabled={busy} onChange={e=>changeRoute(setOrigin,e.target.value)}>
+        <option value="">Выберите пункт</option>{points}</select></label>
+      <label>Пункт назначения<select value={destination} disabled={busy} onChange={e=>changeRoute(setDestination,e.target.value)}>
+        <option value="">Выберите пункт</option>{points}</select></label>
+      <label>Запланированное время<input type="datetime-local" value={plannedAt} onChange={e=>setPlannedAt(e.target.value)} disabled={busy}/></label>
+    </div>
+    {!validRoute&&<p className="muted">{origin&&destination?'Укажите разные пункты отправления и назначения.':'Выберите пункты, чтобы увидеть принятые вещи для рейса.'}</p>}
+    {validRoute&&<Result state={candidates}>{rows=><>
+      <h3>Вещи, готовые к отправке</h3>
+      {rows.length?<ul className="shipment-items">{rows.map(t=>{
+        const checked=selected.some(row=>row.id===t.id);
+        return <li key={t.id}><label className="check shipment-item">
+          <input type="checkbox" aria-label={t.title} value={t.id} checked={checked} disabled={busy||(!checked&&selected.length>=50)}
+            onChange={e=>toggle(t,e.target.checked)}/>
+          <ItemPhoto key={t.photo_id} photoId={t.photo_id}/><span>{t.title}</span>
+        </label></li>;
+      })}</ul>:<p className="muted">Для этого маршрута пока нет принятых вещей, ожидающих отправки.</p>}
+      <Pager page={page} onChange={value=>setPage(value)} hasNext={rows.length===50}/>
+    </>}</Result>}
+    <p role="status" className="muted">Выбрано {selected.length} из 50</p>
+    {selected.length>0&&<details className="shipment-selected"><summary>Выбранные вещи<ChevronDown size={16} aria-hidden="true"/></summary>
+      <ul>{selected.map(t=><li key={t.id}><span>{t.title}</span><button type="button" className="text-button" disabled={busy}
+        aria-label={'Убрать '+t.title} onClick={()=>toggle(t,false)}>Убрать</button></li>)}</ul>
+    </details>}
+    {error&&<p role="alert" className="alert">{error}</p>}
+    <button type="button" disabled={busy||!validRoute||!selected.length} onClick={create}>{busy?'Создаём рейс…':'Создать рейс'}</button>
+  </div>;
+}
 export function Shipments({env,focus}) {
   const [page,setPage]=useState(0);
   const list=useData('/api/shipments?offset='+page*50,env.revision);
   return <>
-    <Disclosure title="Сформировать рейс">
-      <Form fields={[select('origin','Пункт отправления',env.points.map(p=>[p.id,pickupPointLabel(p)]),{...required,as:'number'}),
-        select('destination','Пункт назначения',env.points.map(p=>[p.id,pickupPointLabel(p)]),{...required,as:'number'}),
-        field('plannedAt','Запланированное время',{type:'datetime-local'}),
-        field('transferIds','Номера принятых передач через запятую',{...required,as:'ids',placeholder:'2001, 2002'})]}
-        button="Создать рейс" submit={b=>post('/api/shipments',b)}
-        after={r=>env.go('shipments',r.id,'Рейс создан')}/>
-    </Disclosure>
+    <Disclosure title="Сформировать рейс"><ShipmentPlanner env={env} onCreated={id=>{setPage(0);env.go('shipments',id,'Рейс создан');}}/></Disclosure>
     <Panel title="Рейсы">
       <Result state={list}>{rows=>{
         const route=rows.find(r=>r.id===focus);
-        const next={PLANNED:['IN_TRANSIT','CANCELLED'],IN_TRANSIT:['ARRIVED','INCIDENT']};
         return <>
           {route && <div className="detail"><h3>Рейс №{route.id}</h3>
             <p>{route.source} → {route.destination} <Status value={route.status}/></p>
-            {next[route.status] && <Form fields={[select('status','Новое состояние',next[route.status],required),note('reason','Описание сбоя')]}
-              button="Обновить рейс" submit={b=>post(`/api/shipments/${route.id}/status`,b)} after={()=>env.changed('Рейс обновлён')}/>}
+            {['PLANNED','IN_TRANSIT'].includes(route.status)&&<ShipmentStatusForm key={route.id+':'+route.status} route={route} env={env}/>}
             {route.incident_description && <p>{route.incident_description}</p>}
           </div>}
           <Grid rows={rows} columns={[[ 'id','Рейс',v=><button className="text-button" onClick={()=>env.go('shipments',v)}>№{v}</button>],

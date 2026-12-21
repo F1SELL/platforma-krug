@@ -366,6 +366,9 @@ def incident_and_return():
     # Advance only the test fixture's appeal clock.
     db(f"UPDATE disputes SET opened_at=now()-interval '26 hours', resolved_at=now()-interval '25 hours' WHERE id={claim}")
     admin.post(f'/api/disputes/{claim}/settle',expected=204)
+    returned=operator.request('GET',f"/api/transfers/{route['id']}")['transfer']
+    assert returned['return_required'] and not returned['can_pickup'] and returned['code_expires_at'] is None
+    recipient.post(f"/api/transfers/{route['id']}/code",expected=409)
     assert not admin.post(f'/api/exchanges/{chain}/cancel',{'reason':'Возврат из-за инцидента'})['completed']
     for t in detail(chain)['transfers']:
         if t['return_required']:

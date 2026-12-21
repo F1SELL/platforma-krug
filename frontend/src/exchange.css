@@ -1,0 +1,12 @@
+.confirmation-point { padding-top: 12px; margin-top: 12px; border-top: 1px solid var(--border); }
+.confirmation-point p { margin: 4px 0; }
+.confirmation-point a { display: inline-block; font-size: .9rem; margin-bottom: 4px; }
+.shipment-items { list-style: none; padding: 0; margin: 12px 0; border-top: 1px solid var(--border); }
+.shipment-items > li { border-bottom: 1px solid var(--border); }
+.shipment-items .shipment-item { padding: .6rem 0; gap: .75rem; cursor: pointer; color: var(--ink); font-size: .91rem; overflow-wrap: anywhere; }
+.shipment-item input { flex: none; }
+.shipment-item .exchange-photo { width: 64px; flex: none; border-radius: 6px; }
+.shipment-selected { margin: 0 0 14px; padding: 10px 12px; background: #f7f9f5; border: 1px solid var(--border); border-radius: 9px; }
+.shipment-selected > summary { padding: 0; min-height: auto; font-size: .85rem; }
+.shipment-selected ul { list-style: none; padding: 0; margin: 10px 0 0; }
+.shipment-selected li { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 6px 0; overflow-wrap: anywhere; }

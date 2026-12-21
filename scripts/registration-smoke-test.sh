@@ -40,12 +40,45 @@ csrf_from_page() {
 register_page="$(curl -fsS -c "$cookie_jar" "$BASE_URL/register")"
 csrf="$(csrf_from_page <<<"$register_page")"
 test -n "$csrf"
-register_http="$(curl -sS -b "$cookie_jar" -c "$cookie_jar" -o /dev/null -w '%{http_code}' \
+
+# Reject inconsistent passwords before creating an account and show the error on the form.
+mismatch_page="$(curl -fsS -b "$cookie_jar" -c "$cookie_jar" \
+  --data-urlencode "email=$test_email" --data-urlencode 'fullName=Тест регистрации' \
+  --data-urlencode 'phone=' --data-urlencode 'password=other-demo-password' \
+  --data-urlencode 'passwordConfirmation=krug-demo-password' --data-urlencode "_csrf=$csrf" \
+  "$BASE_URL/register")"
+grep -q 'Пароли не совпадают' <<<"$mismatch_page"
+if grep -qE 'other-demo-password|krug-demo-password' <<<"$mismatch_page"; then
+  echo "Registration form exposed the submitted password" >&2
+  exit 1
+fi
+csrf="$(csrf_from_page <<<"$mismatch_page")"
+test -n "$csrf"
+register_redirect="$(curl -sS -b "$cookie_jar" -c "$cookie_jar" -o /dev/null -w '%{redirect_url}' \
   --data-urlencode "email=$test_email" --data-urlencode 'fullName=Тест регистрации' \
   --data-urlencode 'phone=' --data-urlencode 'password=krug-demo-password' \
   --data-urlencode 'passwordConfirmation=krug-demo-password' --data-urlencode "_csrf=$csrf" \
   "$BASE_URL/register")"
-test "$register_http" = "302"
+case "$register_redirect" in *"/login?registered") ;; *)
+  echo "Unexpected redirect after registration" >&2; exit 1;; esac
+registered_page="$(curl -fsS -b "$cookie_jar" -c "$cookie_jar" "$register_redirect")"
+grep -q 'Запрос на регистрацию принят' <<<"$registered_page"
+
+# Invalid addresses return an inline error; unknown and recently registered addresses get the same response.
+csrf="$(csrf_from_page <<<"$registered_page")"
+invalid_resend_page="$(curl -fsS -b "$cookie_jar" -c "$cookie_jar" \
+  --data-urlencode 'email=invalid-address' --data-urlencode "_csrf=$csrf" \
+  "$BASE_URL/register/resend")"
+grep -q 'Укажите корректный адрес электронной почты' <<<"$invalid_resend_page"
+csrf="$(csrf_from_page <<<"$invalid_resend_page")"
+for email in "$test_email" "unknown-$test_email"; do
+  resend_redirect="$(curl -sS -b "$cookie_jar" -c "$cookie_jar" -o /dev/null -w '%{redirect_url}' \
+    --data-urlencode "email=$email" --data-urlencode "_csrf=$csrf" "$BASE_URL/register/resend")"
+  case "$resend_redirect" in *"/login?sent") ;; *)
+    echo "Unexpected redirect after requesting a verification email" >&2; exit 1;; esac
+done
+sent_page="$(curl -fsS -b "$cookie_jar" -c "$cookie_jar" "$BASE_URL/login?sent")"
+grep -q 'Запрос на повторную отправку принят' <<<"$sent_page"
 
 # The account must not authenticate before the email token is confirmed.
 login_page="$(curl -fsS -c "$cookie_jar" "$BASE_URL/login")"
@@ -72,9 +105,27 @@ verify_page="$(curl -fsS -c "$cookie_jar" "$verify_url")"
 grep -q 'Подтвердите адрес' <<<"$verify_page"
 csrf="$(csrf_from_page <<<"$verify_page")"
 token="${verify_url##*token=}"
-verify_http="$(curl -sS -b "$cookie_jar" -c "$cookie_jar" -o /dev/null -w '%{http_code}' \
+verify_redirect="$(curl -sS -b "$cookie_jar" -c "$cookie_jar" -o /dev/null -w '%{redirect_url}' \
   --data-urlencode "token=$token" --data-urlencode "_csrf=$csrf" "$BASE_URL/verify")"
-test "$verify_http" = "302"
+case "$verify_redirect" in *"/login?verified") ;; *)
+  echo "Unexpected redirect after verification" >&2; exit 1;; esac
+verified_page="$(curl -fsS -b "$cookie_jar" -c "$cookie_jar" "$verify_redirect")"
+grep -q 'Электронная почта подтверждена' <<<"$verified_page"
+
+# A missing or consumed token should lead to a recovery action instead of an HTTP 400.
+invalid_verify_page="$(curl -fsS -b "$cookie_jar" -c "$cookie_jar" "$BASE_URL/verify")"
+grep -q 'Ссылка недействительна' <<<"$invalid_verify_page"
+grep -q 'Запросить новое письмо' <<<"$invalid_verify_page"
+consumed_verify_page="$(curl -fsS -b "$cookie_jar" -c "$cookie_jar" "$verify_url")"
+grep -q 'Ссылка недействительна' <<<"$consumed_verify_page"
+csrf="$(csrf_from_page <<<"$verified_page")"
+test -n "$csrf"
+consumed_redirect="$(curl -sS -b "$cookie_jar" -c "$cookie_jar" -o /dev/null -w '%{redirect_url}' \
+  --data-urlencode "token=$token" --data-urlencode "_csrf=$csrf" "$BASE_URL/verify")"
+case "$consumed_redirect" in *"/login?invalidToken") ;; *)
+  echo "Unexpected redirect after reusing a verification token" >&2; exit 1;; esac
+invalid_login_page="$(curl -fsS -b "$cookie_jar" -c "$cookie_jar" "$consumed_redirect")"
+grep -q 'Ссылка подтверждения недействительна или устарела' <<<"$invalid_login_page"
 
 email_verified="$(docker exec "$DB_CONTAINER" psql -U krug -d krug -Atc \
   "SELECT email_verified FROM participants WHERE email='${test_email}'")"

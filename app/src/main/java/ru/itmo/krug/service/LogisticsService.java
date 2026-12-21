@@ -39,27 +39,45 @@ public class LogisticsService {
                 t.storage_charged_until,t.code_expires_at,t.discrepancy_percent,c.collection_deadline,
                 coalesce(c.claim_deadline,c.completed_at+interval '24 hours') AS claim_deadline,
                 c.status AS chain_status,
-                EXISTS(SELECT 1 FROM @krug@.disputes d WHERE d.chain_id=c.id AND d.status IN ('OPEN','IN_REVIEW')) AS chain_has_open_disputes,
+                (c.cancel_reason IS NOT NULL AND c.status IN ('CONFIRMED','IN_PROGRESS')) AS chain_cancelling,
+                EXISTS(SELECT 1 FROM @krug@.disputes d WHERE d.chain_id=c.id AND %s) AS chain_has_open_disputes,
                 p.name AS destination,
                 concat_ws(', ',s.name,s.city,s.address) AS source_label,
                 concat_ws(', ',p.name,p.city,p.address) AS destination_label,
                 (SELECT id FROM @krug@.photos WHERE item_id=i.id ORDER BY size_bytes>100 DESC,id LIMIT 1) AS photo_id,
                 EXISTS(SELECT 1 FROM @krug@.link_intake_records l WHERE l.transfer_id=t.id AND l.outcome='ACCEPTED') AS intake_accepted,
-                (t.delivery_status='READY_FOR_PICKUP' AND c.cancel_reason IS NULL
-                    AND NOT EXISTS(SELECT 1 FROM @krug@.transfers other WHERE other.chain_id=c.id
-                                   AND other.delivery_status NOT IN ('READY_FOR_PICKUP','RECEIVED'))
-                    AND NOT EXISTS(SELECT 1 FROM @krug@.disputes d WHERE d.chain_id=c.id AND d.status IN ('OPEN','IN_REVIEW')))
-                    AS can_pickup
+                (c.status IN ('CONFIRMED','IN_PROGRESS') AND c.cancel_reason IS NULL
+                    AND t.delivery_status='NOT_STARTED' AND t.final_outcome IS NULL AND NOT t.return_required
+                    AND NOT EXISTS(SELECT 1 FROM @krug@.link_intake_records l WHERE l.transfer_id=t.id AND l.outcome='ACCEPTED')
+                    AND NOT EXISTS(SELECT 1 FROM @krug@.disputes d WHERE d.chain_id=c.id AND %s)) AS can_intake,
+                %s AS can_pickup
             FROM @krug@.transfers t
             JOIN @krug@.exchange_chains c ON c.id=t.chain_id
             JOIN @krug@.items i ON i.id=t.item_id
             JOIN @krug@.pickup_points p ON p.id=t.destination_pickup_point_id
             JOIN @krug@.pickup_points s ON s.id=t.source_pickup_point_id
+            """.formatted(BLOCKING_DISPUTE,BLOCKING_DISPUTE,CAN_PICKUP);
+
+    private static final String DISPATCHABLE = """
+            t.delivery_status='NOT_STARTED' AND t.final_outcome IS NULL AND NOT t.return_required
+            AND EXISTS(SELECT 1 FROM @krug@.link_intake_records l WHERE l.transfer_id=t.id AND l.outcome='ACCEPTED')
             """;
 
-    public List<Map<String,Object>> queue(Actor actor,Integer point,String status,int offset,boolean mine) {
+    public List<Map<String,Object>> queue(Actor actor,Integer point,String status,int offset,boolean mine,
+                                          boolean dispatch,Integer destination) {
         actor.require("PARTICIPANT","OPERATOR","ADMIN");
         boolean staffQueue=!mine && (actor.has("OPERATOR") || actor.has("ADMIN"));
+        if (dispatch) {
+            if (!staffQueue) throw forbidden();
+            if (point==null || destination==null || point.equals(destination))
+                throw new IllegalArgumentException("Выберите разные пункты отправления и назначения");
+            return store.rows(TRANSFER_VIEW + """
+                    WHERE t.source_pickup_point_id=? AND t.destination_pickup_point_id=? AND t.shipment_id IS NULL
+                      AND c.status='IN_PROGRESS' AND c.cancel_reason IS NULL AND p.status='ACTIVE' AND s.status='ACTIVE'
+                      AND NOT EXISTS(SELECT 1 FROM @krug@.disputes d WHERE d.chain_id=c.id AND %s)
+                      AND %s ORDER BY t.id DESC LIMIT 50 OFFSET ?
+                    """.formatted(BLOCKING_DISPUTE,DISPATCHABLE),point,destination,offset);
+        }
         return store.rows(TRANSFER_VIEW + """
                 WHERE (? OR t.sender_id=? OR t.recipient_id=?)
                 AND (?::integer IS NULL OR t.destination_pickup_point_id=? OR t.source_pickup_point_id=?)
@@ -71,6 +89,9 @@ public class LogisticsService {
     public void intake(Actor actor,long transfer,CatalogService.Condition condition,boolean accept,String note) {
         actor.require("OPERATOR");
         if (!accept && (note==null || note.isBlank())) throw new IllegalArgumentException("Для отказа укажите причину");
+        var row=locked(transfer);
+        if (row.get("final_outcome")!=null || Boolean.TRUE.equals(row.get("return_required"))
+                || exchanges.hasOpenDisputes(num(row,"chain_id"))) throw conflict("Приёмка приостановлена");
         store.intake(transfer,actor.id(),condition.name(),accept,note);
     }
 
@@ -116,26 +137,29 @@ public class LogisticsService {
         if (ids.size()!=requested.size()) throw new IllegalArgumentException("Передача указана несколько раз");
         Set<Long> chains=new TreeSet<>();
         for (Long id:ids) chains.add(num(find(id),"chain_id"));
-        for (Long chain:chains) {
-            if (!"IN_PROGRESS".equals(exchanges.lockChain(chain).get("status"))) throw conflict("Цепочка не находится в исполнении");
-            if (exchanges.hasOpenDisputes(chain)) throw conflict("Рейс приостановлен из-за претензии");
-        }
-        Long shipment=store.id("""
+        for (long chain:chains) requireDispatch(chain);
+        long shipment=num(store.row("""
                 INSERT INTO @krug@.shipments(from_pickup_point_id,to_pickup_point_id,status,planned_at)
                 SELECT p.id,q.id,'PLANNED',?
                 FROM @krug@.pickup_points p CROSS JOIN @krug@.pickup_points q
                 WHERE p.id=? AND q.id=? AND p.status='ACTIVE' AND q.status='ACTIVE' RETURNING id
-                """,date,origin,destination);
+                """,date,origin,destination).orElseThrow(()->conflict("Один из пунктов недоступен. Выберите другой маршрут")),"id");
         for (long id:ids) {
             int changed=store.change("""
                     UPDATE @krug@.transfers t SET shipment_id=? WHERE t.id=? AND t.shipment_id IS NULL
-                    AND t.source_pickup_point_id=? AND t.destination_pickup_point_id=? AND t.delivery_status='NOT_STARTED'
-                    AND EXISTS(SELECT 1 FROM @krug@.link_intake_records l WHERE l.transfer_id=t.id AND l.outcome='ACCEPTED')
-                    """,shipment,id,origin,destination);
+                    AND t.source_pickup_point_id=? AND t.destination_pickup_point_id=? AND %s
+                    """.formatted(DISPATCHABLE),shipment,id,origin,destination);
             if (changed!=1) throw conflict("Передача "+id+" не принята, уже назначена или имеет другой маршрут");
         }
         store.audit(actor.id(),"SHIPMENT_PLANNED","shipments",shipment,null);
         return shipment;
+    }
+
+    private void requireDispatch(long chain) {
+        var exchange=exchanges.lockChain(chain);
+        if (!"IN_PROGRESS".equals(exchange.get("status")) || exchange.get("cancel_reason")!=null)
+            throw conflict("Обмен больше не находится в исполнении");
+        if (exchanges.hasOpenDisputes(chain)) throw conflict("Рейс приостановлен из-за претензии");
     }
 
     @Transactional
@@ -152,10 +176,14 @@ public class LogisticsService {
         if (!allowed) throw conflict("Переход статуса рейса недоступен");
         if (next==ShipmentStatus.INCIDENT && (incident==null || incident.isBlank()))
             throw new IllegalArgumentException("Опишите происшествие");
-        if (next==ShipmentStatus.IN_TRANSIT && store.exists("""
-                SELECT EXISTS(SELECT 1 FROM @krug@.transfers t JOIN @krug@.disputes d ON d.chain_id=t.chain_id
-                WHERE t.shipment_id=? AND d.status IN ('OPEN','IN_REVIEW'))
-                """,shipment)) throw conflict("Отправление приостановлено из-за претензии");
+        if (next==ShipmentStatus.IN_TRANSIT) {
+            for (var row:store.rows("SELECT DISTINCT chain_id FROM @krug@.transfers WHERE shipment_id=? ORDER BY chain_id",shipment))
+                requireDispatch(num(row,"chain_id"));
+            if (!store.exists("""
+                    SELECT count(*)>0 AND bool_and(%s) FROM @krug@.transfers t WHERE t.shipment_id=?
+                    """.formatted(DISPATCHABLE),shipment))
+                throw conflict("В рейсе нет подходящих передач. Отмените рейс и соберите его заново");
+        }
         store.change("""
                 UPDATE @krug@.shipments SET status=?,incident_description=?,
                 departed_at=CASE WHEN ?='IN_TRANSIT' THEN clock_timestamp() ELSE departed_at END,
@@ -223,14 +251,11 @@ public class LogisticsService {
     }
 
     private void validateHandover(Map<String,Object> transfer) {
-        long chain=num(transfer,"chain_id");
-        if (!"READY_FOR_PICKUP".equals(transfer.get("delivery_status")))
-            throw conflict("Передача сейчас недоступна к выдаче");
-        if (exchanges.hasOpenDisputes(chain)) throw conflict("Выдача приостановлена из-за претензии");
-        if (store.exists("""
-                SELECT EXISTS(SELECT 1 FROM @krug@.transfers WHERE chain_id=?
-                AND delivery_status NOT IN ('READY_FOR_PICKUP','RECEIVED'))
-                """,chain)) throw conflict("Дождитесь готовности всех вещей цепочки");
+        if (!store.exists("""
+                SELECT EXISTS(SELECT 1 FROM @krug@.transfers t JOIN @krug@.exchange_chains c ON c.id=t.chain_id
+                              WHERE t.id=? AND %s)
+                """.formatted(CAN_PICKUP),num(transfer,"id")))
+            throw conflict("Выдача недоступна. Проверьте готовность всех вещей и статус претензий");
     }
 
     Map<String,Object> find(long id) { return store.row("SELECT * FROM @krug@.transfers WHERE id=?",id).orElseThrow(ExchangeService::missing); }

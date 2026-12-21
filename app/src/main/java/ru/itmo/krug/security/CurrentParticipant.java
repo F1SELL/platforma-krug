@@ -15,7 +15,7 @@ public class CurrentParticipant {
         this.jdbc = jdbc;
     }
 
-    public record Actor(int id, List<String> roles) {
+    public record Actor(int id, List<String> roles, Integer pickupPointId) {
         public boolean has(String role) {
             return roles.contains(role);
         }
@@ -32,16 +32,17 @@ public class CurrentParticipant {
         if (authentication == null) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Войдите в систему");
         }
-        List<Integer> ids = jdbc.query("""
-                SELECT id FROM @krug@.participants WHERE lower(email) = lower(?)
+        record Participant(int id, Integer point) {}
+        List<Participant> ids = jdbc.query("""
+                SELECT id,default_pickup_point_id FROM @krug@.participants WHERE lower(email) = lower(?)
                 AND email_verified AND status='ACTIVE'
-                """, (row, n) -> row.getInt(1), authentication.getName());
+                """, (row, n) -> new Participant(row.getInt(1),row.getObject(2,Integer.class)), authentication.getName());
         if (ids.isEmpty()) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Аккаунт недоступен");
-        int id = ids.get(0);
+        int id = ids.get(0).id();
         List<String> roles = jdbc.queryForList("""
                 SELECT r.code FROM @krug@.participant_roles pr JOIN @krug@.roles r ON r.id=pr.role_id
                 WHERE pr.participant_id=? ORDER BY r.code
                 """, String.class, id);
-        return new Actor(id, roles);
+        return new Actor(id, roles, ids.get(0).point());
     }
 }

@@ -27,6 +27,11 @@ public class ExchangeService {
             case "new" -> "c.status='AWAITING_CONFIRMATION' AND c.confirmation_deadline>now()";
             case "active" -> "c.status IN ('CONFIRMED','IN_PROGRESS')";
             case "history" -> "(c.status IN ('CANCELLED','COMPLETED') OR (c.status='AWAITING_CONFIRMATION' AND c.confirmation_deadline<=now()))";
+            case "claimable" -> """
+                    c.status IN ('CONFIRMED','IN_PROGRESS','COMPLETED') AND c.cancel_reason IS NULL
+                    AND (coalesce(c.claim_deadline,c.completed_at+interval '24 hours') IS NULL
+                         OR coalesce(c.claim_deadline,c.completed_at+interval '24 hours')>=now())
+                    """;
             case "all" -> "true";
             default -> throw new IllegalArgumentException("Неизвестный раздел обменов");
         };
@@ -53,7 +58,7 @@ public class ExchangeService {
                 LEFT JOIN @krug@.items b ON b.id=e.desired_item_id
                 ORDER BY c.id DESC
                 """.formatted(filter), actor.id(), actor.has("ADMIN") || actor.has("OPERATOR"),
-                actor.has("ARBITER"), actor.id(), offset, actor.id());
+                actor.has("ARBITER") && !"claimable".equals(section), actor.id(), offset, actor.id());
         rows.forEach(row->presentChain(actor,row));
         return rows;
     }
@@ -69,18 +74,30 @@ public class ExchangeService {
         }
     }
 
+    // A return or compensation must not race with pickup while the appeal window is open.
+    static final String BLOCKING_DISPUTE = """
+            (d.status IN ('OPEN','IN_REVIEW') OR
+                (d.status='RESOLVED' AND d.transfer_id IS NOT NULL AND d.outcome IN ('RETURN','COMPENSATE')
+                 AND NOT EXISTS(SELECT 1 FROM @krug@.audit_log log WHERE log.entity_type='disputes'
+                                AND log.entity_id=d.id AND log.action_code='DISPUTE_SETTLED')))
+            """;
+    static final String CAN_PICKUP = """
+            (t.delivery_status='READY_FOR_PICKUP' AND t.final_outcome IS NULL AND NOT t.return_required
+             AND c.status='IN_PROGRESS' AND c.cancel_reason IS NULL
+             AND NOT EXISTS(SELECT 1 FROM @krug@.transfers other WHERE other.chain_id=c.id AND
+                    (other.delivery_status NOT IN ('READY_FOR_PICKUP','RECEIVED') OR other.return_required
+                     OR other.final_outcome IN ('RETURNED','COMPENSATED','CANCELLED')))
+             AND NOT EXISTS(SELECT 1 FROM @krug@.disputes d WHERE d.chain_id=c.id AND %s))
+            """.formatted(BLOCKING_DISPUTE);
+
     public Map<String,Object> reminders(Actor actor) {
         return store.row("""
                 SELECT (SELECT count(*) FROM @krug@.chain_participants p JOIN @krug@.exchange_chains c ON c.id=p.chain_id
                         WHERE participant_id=? AND p.decision_status='PENDING' AND c.status='AWAITING_CONFIRMATION'
                           AND c.confirmation_deadline>now()) AS consents,
                        (SELECT count(*) FROM @krug@.transfers t JOIN @krug@.exchange_chains c ON c.id=t.chain_id
-                        WHERE t.recipient_id=? AND t.delivery_status='READY_FOR_PICKUP' AND c.cancel_reason IS NULL
-                          AND NOT EXISTS(SELECT 1 FROM @krug@.transfers other WHERE other.chain_id=c.id
-                                         AND other.delivery_status NOT IN ('READY_FOR_PICKUP','RECEIVED'))
-                          AND NOT EXISTS(SELECT 1 FROM @krug@.disputes d WHERE d.chain_id=c.id AND d.status IN ('OPEN','IN_REVIEW')))
-                          AS pickups
-                """,actor.id(),actor.id()).orElseThrow();
+                        WHERE t.recipient_id=? AND %s) AS pickups
+                """.formatted(CAN_PICKUP),actor.id(),actor.id()).orElseThrow();
     }
 
     public Map<String,Object> details(Actor actor, long chainId) {
@@ -110,7 +127,8 @@ public class ExchangeService {
                         SELECT id, item_id, (SELECT title FROM @krug@.items WHERE id=t.item_id) AS title,
                                sender_id, recipient_id, source_pickup_point_id, destination_pickup_point_id,
                                shipment_id, delivery_status, handover_result, received_at, final_outcome,
-                               return_required, storage_fee_due
+                               return_required, storage_fee_due,
+                               EXISTS(SELECT 1 FROM @krug@.link_intake_records l WHERE l.transfer_id=t.id AND l.outcome='ACCEPTED') AS intake_accepted
                         FROM @krug@.transfers t WHERE chain_id=? ORDER BY item_id
                         """, chainId),
                 "reservations", store.rows("SELECT item_id,reserved_at FROM @krug@.item_reservations WHERE chain_id=? ORDER BY item_id", chainId),
@@ -183,11 +201,15 @@ public class ExchangeService {
         if (hasOpenDisputes(chain)) throw conflict("Сначала завершите рассмотрение открытых претензий");
         if (store.exists("SELECT EXISTS(SELECT 1 FROM @krug@.transfers WHERE chain_id=? AND delivery_status='IN_TRANSIT')",chain))
             throw conflict("Перед отменой дождитесь завершения перевозок");
+        if (store.exists("""
+                SELECT count(*)>0 AND bool_and(delivery_status='RECEIVED') FROM @krug@.transfers WHERE chain_id=?
+                """,chain)) throw conflict("Все вещи уже выданы. Погасите сборы за хранение и завершите обмен");
         store.change("UPDATE @krug@.exchange_chains SET cancel_reason=? WHERE id=?",reason,chain);
         store.change("""
                 UPDATE @krug@.transfers t
                 SET return_required=EXISTS(SELECT 1 FROM @krug@.link_intake_records a
                                            WHERE a.transfer_id=t.id AND a.outcome='ACCEPTED'),
+                    shipment_id=CASE WHEN delivery_status='NOT_STARTED' THEN NULL ELSE shipment_id END,
                     delivery_status='FAILED', delivery_code_hash=NULL,code_expires_at=NULL
                 WHERE t.chain_id=? AND t.delivery_status<>'RECEIVED'
                   AND t.final_outcome IS DISTINCT FROM 'RETURNED'
@@ -237,7 +259,7 @@ public class ExchangeService {
     }
 
     boolean hasOpenDisputes(long chain) {
-        return store.exists("SELECT EXISTS(SELECT 1 FROM @krug@.disputes WHERE chain_id=? AND status IN ('OPEN','IN_REVIEW'))",chain);
+        return store.exists("SELECT EXISTS(SELECT 1 FROM @krug@.disputes d WHERE d.chain_id=? AND "+BLOCKING_DISPUTE+")",chain);
     }
 
     Map<String,Object> lockChain(long chain) {

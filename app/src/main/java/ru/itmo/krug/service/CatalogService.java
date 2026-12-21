@@ -23,6 +23,8 @@ public class CatalogService {
     private static final String SEARCH_VECTOR="to_tsvector('pg_catalog.russian'::regconfig, coalesce(i.title,'') || ' ' || coalesce(i.description,''))";
     private static final String PUBLIC_ITEM="""
             i.availability_status='AVAILABLE' AND i.moderation_status='APPROVED'
+            AND EXISTS(SELECT 1 FROM @krug@.participants owner WHERE owner.id=i.owner_id AND owner.status='ACTIVE' AND owner.email_verified)
+            AND EXISTS(SELECT 1 FROM @krug@.categories cat WHERE cat.id=i.category_id AND cat.is_active)
             AND NOT EXISTS(SELECT 1 FROM @krug@.item_reservations ir WHERE ir.item_id=i.id)
             """;
     // Keep card and photo access in one predicate, including closed offers in history.
@@ -99,6 +101,8 @@ public class CatalogService {
                 matched AS NOT MATERIALIZED (
                     SELECT i.id,i.owner_id,i.title,i.description,i.condition,i.category_id,c.name AS category,
                     i.exchange_value,i.declared_value,i.moderation_status,i.availability_status,i.created_at,
+                    (i.moderation_status='PENDING' AND i.availability_status='DRAFT'
+                     AND i.updated_at IS NOT NULL AND i.moderation_comment IS NULL) AS submitted_for_review,
                     EXISTS(SELECT 1 FROM @krug@.item_reservations ir WHERE ir.item_id=i.id) AS reserved,
                     ts_rank({vector}, search_query.ts) + CASE WHEN search_query.text<>'' AND
                        position(search_query.text in lower(i.title))>0 THEN 2 ELSE 0 END AS relevance
@@ -147,6 +151,8 @@ public class CatalogService {
                 CASE WHEN i.availability_status='DRAFT' AND i.moderation_status='PENDING'
                           AND i.updated_at IS NULL AND i.moderation_comment IS NULL THEN 'Черновик'
                      ELSE i.moderation_comment END AS moderation_comment,
+                (i.moderation_status='PENDING' AND i.availability_status='DRAFT'
+                 AND i.updated_at IS NOT NULL AND i.moderation_comment IS NULL) AS submitted_for_review,
                 EXISTS(SELECT 1 FROM @krug@.item_reservations ir WHERE ir.item_id=i.id) AS reserved
                 FROM @krug@.items i WHERE i.id=? AND
                 """+READABLE_ITEM,item,actor.id(),actor.has("ADMIN"),actor.has("OPERATOR"),actor.id(),actor.has("ARBITER"),actor.id())
@@ -202,19 +208,23 @@ public class CatalogService {
         return id;
     }
 
-    @Transactional
-    public void submit(Actor actor,long id, String title, String description, Condition condition, BigDecimal value) {
-        Map<String,Object> item=lockOwned(actor,id);
+    static void requireEditableDraft(Map<String,Object> item) {
         if (!"DRAFT".equals(item.get("availability_status"))) throw conflict("Вещь уже опубликована");
         if ("PENDING".equals(item.get("moderation_status")) && item.get("moderation_comment")==null
                 && item.get("updated_at")!=null)
             throw conflict("Вещь уже находится на модерации");
+    }
+
+    @Transactional
+    public void submit(Actor actor,long id, String title, String description, Condition condition, BigDecimal value) {
+        Map<String,Object> item=lockOwned(actor,id);
+        requireEditableDraft(item);
         if (store.id("SELECT count(*) FROM @krug@.photos WHERE item_id=?",id)<1) throw conflict("Добавьте хотя бы одну фотографию");
         if (store.id("""
                 SELECT count(*) FROM @krug@.audit_log WHERE action_code='ITEM_REJECTED' AND entity_type='items' AND entity_id=?
                 """,id)>=3) throw conflict("Исчерпан лимит доработок");
         store.change("""
-                UPDATE @krug@.items SET moderation_status='PENDING',moderation_comment=NULL,updated_at=now(),
+                UPDATE @krug@.items SET moderation_status='PENDING',moderated_value=NULL,moderation_comment=NULL,updated_at=now(),
                 title=COALESCE(?,title),description=COALESCE(?,description),
                 condition=COALESCE(?,condition),declared_value=COALESCE(?,declared_value) WHERE id=?
                 """,title,description,condition == null ? null : condition.name(),value,id);
@@ -236,7 +246,7 @@ public class CatalogService {
         store.change("""
                 UPDATE @krug@.items SET moderation_status=?,availability_status=?,moderated_value=?,
                 moderation_comment=?,updated_at=now() WHERE id=?
-                """,approve?"APPROVED":"REJECTED",approve?"AVAILABLE":"DRAFT",value,note,id);
+                """,approve?"APPROVED":"REJECTED",approve?"AVAILABLE":"DRAFT",approve?value:null,note,id);
         store.audit(actor.id(),approve?"ITEM_APPROVED":"ITEM_REJECTED","items",id,note);
         if (approve) {
             ensureMarker(id);

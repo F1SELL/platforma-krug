@@ -24,7 +24,16 @@ class AdministrationApi {
         this.participant=participant;
     }
 
-    record Profile(@NotBlank @Size(max=200) String fullName,@Size(max=30) String phone,@Positive Integer pickupPointId) {}
+    static class Profile {
+        @NotBlank @Size(max=200) public String fullName;
+        @Size(max=30) private String phone;
+        @Positive private Integer pickupPointId;
+        private boolean phonePresent;
+        private boolean pointPresent;
+
+        public void setPhone(String value) { phone=value; phonePresent=true; }
+        public void setPickupPointId(Integer value) { pickupPointId=value; pointPresent=true; }
+    }
     record RoleChange(@NotNull Boolean assigned) {}
     record AccountStatus(@NotNull AdministrationService.Status status,@NotBlank @Size(max=1000) String reason) {}
 
@@ -34,7 +43,7 @@ class AdministrationApi {
     @PatchMapping("/profile")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     void update(Authentication a,@Valid @RequestBody Profile b) {
-        service.update(participant.get(a),b.fullName(),b.phone(),b.pickupPointId());
+        service.update(participant.get(a),b.fullName,b.phone,b.phonePresent,b.pickupPointId,b.pointPresent);
     }
 
     @GetMapping("/admin/participants")

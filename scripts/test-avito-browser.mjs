@@ -98,6 +98,36 @@ async function chainDetail(page,chain) {
   return response.json();
 }
 
+async function chooseShipmentItems(page,planner,ids,transfers) {
+  const remaining=new Set(ids.map(String));
+  while (remaining.size) {
+    const itemsList=planner.locator('.shipment-items');
+    await itemsList.waitFor();
+    const checkboxes=itemsList.getByRole('checkbox');
+    const currentIds=await checkboxes.evaluateAll(inputs=>inputs.map(input=>input.value));
+    for (const id of currentIds) {
+      if (!remaining.has(id)) continue;
+      const transfer=transfers.find(t=>String(t.id)===id);
+      const option=itemsList.locator('input[value="'+id+'"]');
+      await option.check();
+      assert.equal(await option.getAttribute('aria-label'),transfer.title);
+      remaining.delete(id);
+    }
+    if (remaining.size) {
+      const next=planner.getByRole('button',{name:'Дальше',exact:true});
+      assert.equal(await next.count(),1,'Transfer is missing from dispatch candidates');
+      assert(await next.isEnabled());
+      const response=page.waitForResponse(r=>{
+        const url=new URL(r.url());
+        return url.pathname==='/api/transfers'&&url.searchParams.get('dispatch')==='true';
+      });
+      await next.click();
+      assert.equal((await response).status(),200);
+    }
+  }
+  await planner.getByText('Выбрано '+ids.length+' из 50',{exact:true}).waitFor();
+}
+
 try {
   for (let i=0;i<items.length;i++) await saveWish(items[i],items[(i+1)%items.length],mode==='exact'||(mode==='mixed'&&i===0));
   console.log('Browser: '+items.length+' wishes saved ('+mode+')');
@@ -149,6 +179,21 @@ try {
       await page.getByRole('heading',{name:'Условия обмена'}).waitFor();
       await page.setViewportSize({width:1440,height:1000});
     }
+    const profileResponse=await page.request.get(base+'/api/profile');
+    const pickupPointsResponse=await page.request.get(base+'/api/pickup-points');
+    assert.equal(profileResponse.status(),200);
+    assert.equal(pickupPointsResponse.status(),200);
+    const {profile}=await profileResponse.json();
+    const point=(await pickupPointsResponse.json()).find(p=>p.id===profile.default_pickup_point_id);
+    assert(point);
+    const pointLabel=[point.name,point.city,point.address].filter(Boolean).join(' · ');
+    await page.locator('.confirmation-point').getByText(pointLabel,{exact:true}).waitFor();
+    if (i===0) {
+      await page.getByRole('link',{name:'Изменить пункт выдачи'}).click();
+      await page.getByRole('button',{name:'Вернуться к обмену'}).click();
+      await page.locator('.confirmation-point').getByText(pointLabel,{exact:true}).waitFor();
+      assert.equal(new URL(page.url()).hash,'#exchanges/'+chain);
+    }
     const decline=decision==='decline'&&i===0;
     const result=await postUI(page,'/api/exchanges/'+chain+'/decision',page.getByRole('button',{name:decline?'Отказаться':'Принять обмен',exact:true}));
     assert.equal(result.status,decline?'CANCELLED':i===items.length-1?'CONFIRMED':'AWAITING_CONFIRMATION');
@@ -165,6 +210,7 @@ try {
     assert.equal(cancelled.reservations.length,0);
     assert.equal(await lead.getByRole('button',{name:'Принять обмен',exact:true}).count(),0);
     assert.equal(await lead.getByText('Ждём ответ',{exact:true}).count(),0);
+    assert.equal(await lead.getByRole('button',{name:'Подать претензию',exact:true}).count(),0);
     await lead.getByRole('navigation',{name:'Разделы обменов'}).getByRole('link',{name:'История'}).click();
     await lead.locator('.exchange-list-row').filter({hasText:items[0].title}).filter({hasText:'Отменено'}).first().waitFor();
     assert.deepEqual(errors,[]);
@@ -216,26 +262,41 @@ try {
       await go(operator,'transfers/'+id,'Передача вещи');
       await operator.locator('summary').filter({hasText:'Оформить приёмку'}).click();
       await operator.getByLabel('Фактическое состояние').selectOption(items.find(i=>i.id===transfer.item_id).condition);
-      await operator.getByLabel('Принять вещь').selectOption('true');
-      await postUI(operator,'/api/transfers/'+id+'/intake',operator.getByRole('button',{name:'Записать акт'}),204);
+      await operator.getByLabel('Решение по приёмке').selectOption('true');
+      await postUI(operator,'/api/transfers/'+id+'/intake',operator.getByRole('button',{name:'Принять вещь',exact:true}),204);
       const key=[transfer.source_pickup_point_id,transfer.destination_pickup_point_id].join(',');
       const group=routes.get(key)||[];
       group.push(id); routes.set(key,group);
     }
     console.log('Browser: all intake acts recorded');
+    let verifiedRouteReset=false;
     for (const [key,ids] of routes) {
       const [a,b]=key.split(',');
       if (a===b) continue;
       await go(operator,'shipments','Рейсы');
       await operator.locator('summary').filter({hasText:'Сформировать рейс'}).click();
-      await operator.getByLabel('Пункт отправления').selectOption(a);
-      await operator.getByLabel('Пункт назначения').selectOption(b);
-      await operator.getByLabel('Номера принятых передач через запятую').fill(ids.join(','));
-      const shipment=(await postUI(operator,'/api/shipments',operator.getByRole('button',{name:'Создать рейс'}),201)).id;
+      const planner=operator.locator('.shipment-planner');
+      await planner.getByLabel('Пункт отправления').selectOption(a);
+      const destination=planner.getByLabel('Пункт назначения');
+      await destination.selectOption(b);
+      await chooseShipmentItems(operator,planner,ids,agreed.transfers);
+      if (!verifiedRouteReset) {
+        await destination.selectOption('');
+        await planner.getByText('Выбрано 0 из 50',{exact:true}).waitFor();
+        assert(await planner.getByRole('button',{name:'Создать рейс'}).isDisabled());
+        await destination.selectOption(b);
+        await chooseShipmentItems(operator,planner,ids,agreed.transfers);
+        verifiedRouteReset=true;
+      }
+      const shipmentRequest=operator.waitForRequest(r=>r.method()==='POST'&&new URL(r.url()).pathname==='/api/shipments');
+      const shipment=(await postUI(operator,'/api/shipments',planner.getByRole('button',{name:'Создать рейс'}),201)).id;
+      const body=(await shipmentRequest).postDataJSON();
+      assert.equal(body.origin,Number(a));assert.equal(body.destination,Number(b));
+      assert.deepEqual([...body.transferIds].sort((a,b)=>a-b),[...ids].sort((a,b)=>a-b));
       for (const status of ['IN_TRANSIT','ARRIVED']) {
         await operator.getByRole('heading',{name:'Рейс №'+shipment}).waitFor();
-        await operator.getByLabel('Новое состояние').selectOption(status);
-        await postUI(operator,'/api/shipments/'+shipment+'/status',operator.getByRole('button',{name:'Обновить рейс'}),204);
+        await operator.getByLabel('Действие с рейсом').selectOption(status);
+        await postUI(operator,'/api/shipments/'+shipment+'/status',operator.getByRole('button',{name:status==='IN_TRANSIT'?'Отправить рейс':'Подтвердить прибытие'}),204);
         await operator.getByRole('status').filter({hasText:'Рейс обновлён'}).waitFor();
       }
     }
@@ -250,12 +311,13 @@ try {
       await go(operator,'transfers/'+id,'Передача вещи');
       await operator.locator('summary').filter({hasText:'Выдать или оформить отказ'}).click();
       await operator.getByLabel('Восьмизначный код').fill(code);
-      await operator.getByLabel('Получатель принимает вещь').selectOption('true');
-      const result=await postUI(operator,'/api/transfers/'+id+'/handover',operator.getByRole('button',{name:'Подтвердить выдачу'}));
+      await operator.getByLabel('Решение получателя').selectOption('true');
+      const result=await postUI(operator,'/api/transfers/'+id+'/handover',operator.getByRole('button',{name:'Выдать вещь',exact:true}));
       assert(result.accepted);
     }
     const admin=await login(10);
     await chainDetail(admin,chain);
+    assert.equal(await admin.locator('summary').filter({hasText:'Отменить обмен'}).count(),0);
     await postUI(admin,'/api/exchanges/'+chain+'/complete',admin.getByRole('button',{name:'Закрыть обмен'}),204);
     await admin.getByRole('status').filter({hasText:'Цепочка закрыта'}).waitFor();
     const final=await chainDetail(admin,chain);

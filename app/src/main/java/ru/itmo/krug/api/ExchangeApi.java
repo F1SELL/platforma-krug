@@ -51,7 +51,7 @@ class ExchangeApi {
     @Operation(summary="Цепочки по разделам. pending — только ожидающие моего ответа")
     List<Map<String,Object>> list(Authentication a, @RequestParam(defaultValue="0") @Min(0) int offset,
                                   @RequestParam(defaultValue="all")
-                                  @jakarta.validation.constraints.Pattern(regexp="all|pending|new|active|history") String section) {
+                                  @jakarta.validation.constraints.Pattern(regexp="all|pending|new|active|history|claimable") String section) {
         return service.list(participant.get(a),offset,section);
     }
 

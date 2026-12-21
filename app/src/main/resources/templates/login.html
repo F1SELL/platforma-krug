@@ -1,4 +1,21 @@
 <!DOCTYPE html>
 <html lang="ru" xmlns:th="http://www.thymeleaf.org">
 <head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Вход — КРУГ</title><link rel="stylesheet" th:href="@{/css/access.css}"></head>
-<body><main class="page-shell narrow login-shell"><section class="panel login-card"><div class="brand"><span class="brand-mark">К</span><span>КРУГ</span></div><p class="eyebrow">Безопасный обмен вещами</p><h1>Вход в систему</h1><div class="notice error" th:if="${param.error}">Неверная почта или пароль. После пяти неудачных попыток вход блокируется на 15 минут.</div><div class="notice error" th:if="${param.locked}">Слишком много неудачных попыток. Повторите вход через 15 минут.</div><div class="notice error" th:if="${param.verificationExpired}">Ссылка подтверждения недействительна или устарела. Запросите новую на странице регистрации.</div><div class="notice success" th:if="${param.verified}">Электронная почта подтверждена. Теперь можно войти.</div><div class="notice success" th:if="${param.logout}">Вы вышли из системы.</div><form method="post" th:action="@{/login}" class="form-grid"><label class="wide">Электронная почта<input name="username" type="email" autocomplete="username" required autofocus></label><label class="wide">Пароль<input name="password" type="password" autocomplete="current-password" required></label><div class="wide"><button class="button" type="submit">Войти</button></div></form><p><a th:href="@{/register}">Создать аккаунт</a></p></section></main></body></html>
+<body><main class="page-shell narrow login-shell"><section class="panel login-card">
+    <div class="brand"><span class="brand-mark">К</span><span>КРУГ</span></div>
+    <p class="eyebrow">Безопасный обмен вещами</p><h1>Вход в систему</h1>
+    <div class="notice error" role="alert" th:if="${param.error}">Не удалось войти. Проверьте почту и пароль, убедитесь, что подтвердили почту. После пяти неудачных попыток вход блокируется на 15 минут.</div>
+    <div class="notice error" role="alert" th:if="${param.locked}">Слишком много неудачных попыток. Повторите вход через 15 минут.</div>
+    <div class="notice error" role="alert" th:if="${param.verificationExpired != null or param.invalidToken != null}">Ссылка подтверждения недействительна или устарела. Запросите новое письмо или войдите, если почта уже подтверждена.</div>
+    <div class="notice success" role="status" th:if="${param.registered}">Запрос на регистрацию принят. Проверьте почту и папку «Спам». Ссылка в письме действует 30 минут. Если письма нет, повторите регистрацию или запросите новое письмо через минуту.</div>
+    <div class="notice success" role="status" th:if="${param.sent}">Запрос на повторную отправку принят. Проверьте почту и папку «Спам». Если письма нет, попробуйте ещё раз через минуту.</div>
+    <div class="notice success" role="status" th:if="${param.verified}">Электронная почта подтверждена. Теперь можно войти.</div>
+    <div class="notice success" role="status" th:if="${param.logout}">Вы вышли из системы.</div>
+    <form method="post" th:action="@{/login}" class="form-grid">
+        <label class="wide">Электронная почта<input name="username" type="email" autocomplete="username" required autofocus></label>
+        <label class="wide">Пароль<input name="password" type="password" autocomplete="current-password" required></label>
+        <div class="wide"><button class="button" type="submit">Войти</button></div>
+    </form>
+    <p><a th:href="@{/register}">Создать аккаунт</a></p>
+    <p><a th:href="@{/register(resend='true')}">Отправить письмо подтверждения ещё раз</a></p>
+</section></main></body></html>

@@ -44,10 +44,58 @@ public class DisputeService {
 
     public Map<String,Object> detail(Actor actor,long id) {
         Map<String,Object> dispute=find(id);
-        requireAccess(actor,dispute);
-        return Map.of("dispute",dispute,
-                "votes",store.rows("SELECT arbiter_id,decision,comment,voted_at FROM @krug@.appeal_votes WHERE dispute_id=? ORDER BY id",id),
-                "photos",store.rows("SELECT id,file_name,mime_type,size_bytes FROM @krug@.photos WHERE dispute_id=? ORDER BY id",id));
+        boolean preview=actor.has("ARBITER") && dispute.get("responsible_arbiter_id")==null
+                && !"APPEAL".equals(dispute.get("dispute_type")) && List.of("OPEN","IN_REVIEW").contains(dispute.get("status"));
+        if (!preview) requireAccess(actor,dispute);
+        boolean appeal="APPEAL".equals(dispute.get("dispute_type"));
+        boolean open=List.of("OPEN","IN_REVIEW").contains(dispute.get("status"));
+        boolean member=exchanges.member(actor.id(),num(dispute,"chain_id"));
+        boolean assigned=Integer.valueOf(actor.id()).equals(dispute.get("responsible_arbiter_id"));
+        boolean owner=num(dispute,"opened_by")==actor.id();
+        var facts=store.row("""
+                SELECT d.resolved_at+interval '24 hours' AS appeal_deadline,
+                    d.resolved_at+interval '24 hours'>clock_timestamp() AS within_deadline,
+                    d.opened_at+interval '3 days'>clock_timestamp() AS voting_open,
+                    child.id AS appeal_id,child.status AS appeal_status,child.outcome AS appeal_outcome,
+                    parent.decision_text AS original_decision,parent.outcome AS original_outcome,
+                    parent.responsible_arbiter_id IS DISTINCT FROM ? AS independent,
+                    EXISTS(SELECT 1 FROM @krug@.audit_log WHERE entity_type='disputes' AND entity_id=d.id
+                           AND action_code='DISPUTE_SETTLED') AS settled,
+                    (t.final_outcome IS NULL AND NOT t.return_required AND
+                        EXISTS(SELECT 1 FROM @krug@.link_intake_records l WHERE l.transfer_id=t.id AND l.outcome='ACCEPTED')) AS return_possible
+                FROM @krug@.disputes d
+                LEFT JOIN @krug@.disputes child ON child.parent_dispute_id=d.id
+                LEFT JOIN @krug@.disputes parent ON parent.id=d.parent_dispute_id
+                LEFT JOIN @krug@.transfers t ON t.id=d.transfer_id WHERE d.id=?
+                """,actor.id(),id).orElseThrow(ExchangeService::missing);
+        boolean decided=!appeal && List.of("RESOLVED","REJECTED").contains(dispute.get("status"));
+        boolean window=Boolean.TRUE.equals(facts.get("within_deadline"));
+        boolean settled=Boolean.TRUE.equals(facts.get("settled"));
+        boolean noAppeal=facts.get("appeal_id")==null;
+        var votes=store.rows("SELECT arbiter_id,decision,comment,voted_at FROM @krug@.appeal_votes WHERE dispute_id=? ORDER BY id",id);
+        boolean party=owner || member || actor.has("ADMIN") || actor.has("OPERATOR");
+        dispute.putAll(facts);
+        dispute.put("can_view_appeal",actor.has("ADMIN") || actor.has("OPERATOR") || member);
+        dispute.put("can_view_evidence",!preview || party);
+        dispute.put("can_appeal",decided && actor.has("PARTICIPANT") && member && window && noAppeal && !settled);
+        dispute.put("can_settle",decided && actor.has("ADMIN") && !settled && (noAppeal ? !window :
+                List.of("RESOLVED","CANCELLED").contains(facts.get("appeal_status"))));
+        dispute.put("can_take",open && !appeal && actor.has("ARBITER") && !member && !owner && dispute.get("responsible_arbiter_id")==null);
+        dispute.put("can_vote",appeal && open && actor.has("ARBITER") && !member && Boolean.TRUE.equals(facts.get("independent"))
+                && Boolean.TRUE.equals(facts.get("voting_open")) && votes.stream().noneMatch(v -> num(v,"arbiter_id")==actor.id()));
+        dispute.put("can_view_chain",actor.has("ADMIN") || actor.has("OPERATOR") || member ||
+                (actor.has("ARBITER") && (assigned || (appeal && open))));
+        dispute.put("can_compensate",open && !appeal && assigned &&
+                exchanges.member((int)num(dispute,"opened_by"),num(dispute,"chain_id")));
+        var arbiters=open && !appeal && actor.has("ADMIN") ? store.rows("""
+                SELECT p.id,p.full_name FROM @krug@.participants p JOIN @krug@.participant_roles pr ON pr.participant_id=p.id
+                JOIN @krug@.roles r ON r.id=pr.role_id WHERE r.code='ARBITER' AND p.status='ACTIVE' AND p.email_verified
+                AND p.id<>? AND NOT EXISTS(SELECT 1 FROM @krug@.chain_participants cp WHERE cp.participant_id=p.id AND cp.chain_id=?)
+                ORDER BY p.full_name,p.id
+                """,dispute.get("opened_by"),dispute.get("chain_id")) : List.of();
+        return Map.of("dispute",dispute,"votes",votes,"arbiters",arbiters,
+                "photos",preview && !party ? List.of() :
+                        store.rows("SELECT id,file_name,mime_type,size_bytes FROM @krug@.photos WHERE dispute_id=? ORDER BY id",id));
     }
 
     @Transactional
@@ -55,6 +103,8 @@ public class DisputeService {
         actor.require("PARTICIPANT","OPERATOR","ADMIN");
         Map<String,Object> row=exchanges.lockChain(chain);
         if (!actor.has("OPERATOR") && !actor.has("ADMIN") && !exchanges.member(actor.id(),chain)) throw forbidden();
+        if (type==ClaimType.INCIDENT && !actor.has("OPERATOR") && !actor.has("ADMIN")) throw forbidden();
+        if (row.get("cancel_reason")!=null) throw conflict("По отменяемому обмену нельзя подать претензию");
         if (List.of("FORMING","AWAITING_CONFIRMATION","CANCELLED").contains(row.get("status")))
             throw conflict("Претензия доступна по подтверждённому обмену");
         if (transfer!=null && !store.exists("SELECT EXISTS(SELECT 1 FROM @krug@.transfers WHERE chain_id=? AND id=?)",chain,transfer))
@@ -101,6 +151,10 @@ public class DisputeService {
         openState(dispute);
         if ("APPEAL".equals(dispute.get("dispute_type")) || !Integer.valueOf(actor.id()).equals(dispute.get("responsible_arbiter_id")))
             throw forbidden();
+        if (outcome==Outcome.RETURN && (dispute.get("transfer_id")==null || !store.exists("""
+                SELECT EXISTS(SELECT 1 FROM @krug@.transfers t WHERE t.id=? AND t.final_outcome IS NULL AND NOT t.return_required
+                    AND EXISTS(SELECT 1 FROM @krug@.link_intake_records l WHERE l.transfer_id=t.id AND l.outcome='ACCEPTED'))
+                """,dispute.get("transfer_id")))) throw conflict("Вернуть можно только принятую и ещё не выданную вещь");
         if (outcome==Outcome.COMPENSATE && (compensation==null || compensation.signum()<=0))
             throw new IllegalArgumentException("Укажите сумму компенсации");
         if (outcome==Outcome.COMPENSATE && !exchanges.member((int)num(dispute,"opened_by"),num(dispute,"chain_id")))
@@ -188,15 +242,22 @@ public class DisputeService {
         }
         Object transfer=dispute.get("transfer_id");
         if (transfer!=null && ("RETURN".equals(outcome)||"COMPENSATE".equals(outcome))) {
-            store.change("""
-                    UPDATE @krug@.transfers SET return_required=(?='RETURN'),final_outcome=CASE WHEN ?='COMPENSATE' THEN 'COMPENSATED' ELSE final_outcome END
-                    WHERE id=? AND final_outcome IS DISTINCT FROM 'COMPLETED'
+            int changed=store.change("""
+                    UPDATE @krug@.transfers SET return_required=(?='RETURN'),
+                        final_outcome=CASE WHEN ?='COMPENSATE' THEN 'COMPENSATED' ELSE NULL END,
+                        shipment_id=CASE WHEN delivery_status='NOT_STARTED' THEN NULL ELSE shipment_id END,
+                        delivery_status='FAILED',delivery_code_hash=NULL,code_expires_at=NULL
+                    WHERE id=? AND final_outcome IS NULL AND NOT return_required AND delivery_status NOT IN ('IN_TRANSIT','RECEIVED')
                     """,outcome,outcome,transfer);
+            if (changed==0 && !("COMPENSATE".equals(outcome) && store.exists(
+                    "SELECT EXISTS(SELECT 1 FROM @krug@.transfers WHERE id=? AND final_outcome IS NOT NULL)",transfer)))
+                throw conflict("Дождитесь окончания перевозки или проверьте итог передачи");
         }
         if (transfer!=null && "CONTINUE".equals(outcome)) {
             store.change("""
                     UPDATE @krug@.transfers t SET delivery_status='READY_FOR_PICKUP',handover_result=NULL
                     WHERE id=? AND t.delivery_status='FAILED' AND t.handover_result='REFUSED'
+                      AND t.final_outcome IS NULL AND NOT t.return_required
                     """,transfer);
         }
         store.audit(actor.id(),"DISPUTE_SETTLED","disputes",id,outcome);
@@ -208,7 +269,7 @@ public class DisputeService {
         long chain=num(dispute,"chain_id");
         if (actor.has("ADMIN") || actor.has("OPERATOR") || num(dispute,"opened_by")==actor.id() || exchanges.member(actor.id(),chain)) return;
         if (actor.has("ARBITER") && (Integer.valueOf(actor.id()).equals(dispute.get("responsible_arbiter_id"))
-                || ("APPEAL".equals(dispute.get("dispute_type")) && "IN_REVIEW".equals(dispute.get("status"))))) return;
+                || ("APPEAL".equals(dispute.get("dispute_type")) && List.of("OPEN","IN_REVIEW").contains(dispute.get("status"))))) return;
         throw forbidden();
     }
 

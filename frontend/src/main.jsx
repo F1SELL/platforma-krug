@@ -26,8 +26,11 @@ const screens={catalog:Catalog,mine:Catalog,moderation:Catalog,exchanges:Exchang
 function locationState() {
   const [page,id]=location.hash.slice(1).split('/');
   const validSections=page==='exchanges'?['new','pending','active','history']:page==='transfers'?['mine','queue']:[];
-  return {page:screens[page] ? page : 'catalog',focus:id && /^\d+$/.test(id) ? Number(id) : null,
-    context:validSections.includes(id)?{section:id}:undefined};
+  const saved=history.state?.krug;
+  const context=saved?.hash===location.hash ? saved.context : undefined;
+  const focus=id && /^\d+$/.test(id) && Number.isSafeInteger(Number(id)) ? Number(id) : null;
+  return {page:Object.hasOwn(screens,page) ? page : 'catalog',focus,
+    context:validSections.includes(id)?{...context,section:id}:context};
 }
 function App() {
   const [location,setLocation]=useState(locationState);
@@ -45,15 +48,18 @@ function App() {
   const categories=useData('/api/categories',revision);
   const points=useData('/api/pickup-points',revision);
   useEffect(()=>{
-    const sync=()=>setLocation(locationState());
+    const sync=()=>{setLocation(locationState());setMessage('');setMenuOpen(false);};
+    const closeMenu=event=>{if(event.key==='Escape') setMenuOpen(false);};
+    window.addEventListener('keydown',closeMenu);
     window.addEventListener('popstate',sync);
     window.addEventListener('hashchange',sync);
-    return ()=>{window.removeEventListener('popstate',sync);window.removeEventListener('hashchange',sync);};
+    return ()=>{window.removeEventListener('keydown',closeMenu);window.removeEventListener('popstate',sync);window.removeEventListener('hashchange',sync);};
   },[]);
   const changed=(msg)=>{setMessage(msg??'');update(r=>r+1);};
   function go(page,focus=null,msg,context) {
     const destination=focus??context?.section;
-    history.pushState(null,'','#'+page+(destination?'/'+destination:''));
+    const hash='#'+page+(destination?'/'+destination:'');
+    history.pushState({krug:{hash,context}},'',hash);
     setLocation({page,focus,context});
     setMenuOpen(false);
     setMessage(msg??'');
@@ -65,9 +71,19 @@ function App() {
     const usable=navigation.filter(([, , , r])=>!r||(Array.isArray(r)?r.some(has):has(r)));
     const [page,title,subtitle]=usable.find(([p])=>p===location.page)??usable[0];
     const Screen=screens[page];
-    const env={actor:user,has,categories:categories.data??[],points:points.data??[],revision,exchangeRevision:revision+poll,go,changed,
+    const pickupReady=Array.isArray(points.data) && !points.error && !points.refreshing && !actor.refreshing;
+    const pickupPoint=points.data?.find(p=>p.id===user.pickupPointId);
+    const env={actor:user,has,pickupReady,pickupPoint,categories:categories.data??[],points:points.data??[],revision,exchangeRevision:revision+poll,go,changed,
       point:id=>{const point=points.data?.find(p=>p.id===id);return point?pickupPointLabel(point):'Пункт выдачи';}};
     const badges={exchanges:reminders.data?.consents,transfers:reminders.data?.pickups};
+    const navLink=([p,t,,,Icon])=>{
+      const section=p==='exchanges'&&badges[p]?'pending':p==='transfers'&&has('PARTICIPANT')&&badges[p]?'mine':undefined;
+      return <a aria-current={p===page?'page':undefined} href={'#'+p+(section?'/'+section:'')} key={p}
+        onClick={event=>{event.preventDefault();go(p,null,null,section?{section}:undefined);}}>
+        <Icon size={19} strokeWidth={1.8} aria-hidden="true"/><span>{t}</span>
+        {Boolean(badges[p]) && <span className="nav-counter" aria-label="Ожидает действий">{badges[p]}</span>}
+      </a>;
+    };
     return <div className="shell">
       <header className="sidebar">
         <div className="sidebar-top">
@@ -79,14 +95,7 @@ function App() {
           <nav aria-label="Разделы" id="sections-nav">
             {[...new Set(usable.map(entry=>entry[5]))].map(group=><div className="nav-group" key={group}>
               <h2>{group}</h2>
-              {usable.filter(entry=>entry[5]===group).map(([p,t,,,Icon])=>{
-                const section=p==='exchanges'&&badges[p]?'pending':p==='transfers'&&has('PARTICIPANT')&&badges[p]?'mine':undefined;
-                return <a aria-current={p===page?'page':undefined} href={'#'+p+(section?'/'+section:'')} key={p}
-                  onClick={event=>{event.preventDefault();go(p,null,null,section?{section}:undefined);}}>
-                  <Icon size={19} strokeWidth={1.8} aria-hidden="true"/><span>{t}</span>
-                  {Boolean(badges[p]) && <span className="nav-counter" aria-label="Ожидает действий">{badges[p]}</span>}
-                </a>;
-              })}
+              {usable.filter(entry=>entry[5]===group).map(navLink)}
             </div>)}
           </nav>
           <div className="sidebar-foot">
@@ -98,12 +107,24 @@ function App() {
           </div>
         </div>
       </header>
+      {!menuOpen && <nav className="quick-nav" aria-label="Быстрый доступ">
+        {usable.filter(entry=>entry[5]==='Обмен').map(navLink)}
+      </nav>}
       <main className="main">
         <div className="heading">
           <div><h1>{title}</h1><p>{subtitle}</p></div>
           {page==='catalog' && has('PARTICIPANT') && <button className="primary-heading-action" onClick={()=>go('mine',null,null,{add:true})}><Plus size={19} aria-hidden="true"/>Добавить вещь</button>}
         </div>
         {message && <p className="notice" role="status">{message}</p>}
+        {[[points,'пункты выдачи'],[categories,'категории'],[csrf,'данные для выхода']].map(([state,name])=>
+          state.error && <div key={name} className="alert retry-row" role="alert">Не удалось загрузить {name}.
+            <button type="button" className="secondary" onClick={state.retry}>Повторить</button>
+          </div>)}
+        {has('PARTICIPANT') && pickupReady && !pickupPoint && !location.focus && !location.context?.add &&
+          ['catalog','mine','exchanges'].includes(page) && <div className="point-prompt">
+            <MapPin size={20} aria-hidden="true"/><span>Для обмена нужен пункт выдачи.</span>
+            <button type="button" className="text-button" onClick={()=>go('profile',null,null,{returnTo:{page}})}>Выбрать пункт</button>
+          </div>}
         <Screen key={page} mode={page} fund={page==='fund'} focus={location.focus} context={location.context} env={env}/>
       </main>
     </div>;

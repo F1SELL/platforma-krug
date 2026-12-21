@@ -1,8 +1,11 @@
 package ru.itmo.krug.service;
 
 import jakarta.mail.internet.InternetAddress;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import ru.itmo.krug.repository.KrugJdbc;
+import org.springframework.mail.MailException;
 import org.springframework.mail.SimpleMailMessage;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -21,6 +24,13 @@ import java.util.Locale;
 public class AccountRegistrationService {
     public enum ActivationResult { ACTIVATED, INVALID_OR_EXPIRED }
 
+    public static final class VerificationDeliveryException extends RuntimeException {
+        private VerificationDeliveryException() {
+            super("Не удалось отправить письмо подтверждения. Повторите попытку позже.");
+        }
+    }
+
+    private static final Logger LOG = LoggerFactory.getLogger(AccountRegistrationService.class);
     private static final SecureRandom RANDOM = new SecureRandom();
     private final KrugJdbc jdbc;
     private final PasswordEncoder passwordEncoder;
@@ -154,8 +164,10 @@ public class AccountRegistrationService {
                 + publicBaseUrl + "/verify?token=" + token + "\n\nЕсли вы не создавали аккаунт, проигнорируйте письмо.");
         try {
             mailSender.send(message);
-        } catch (RuntimeException exception) {
-            throw new IllegalStateException("Не удалось отправить письмо подтверждения. Проверьте SMTP-настройки и повторите регистрацию.", exception);
+        } catch (MailException exception) {
+            LOG.warn("Не удалось отправить письмо подтверждения");
+            // Let the transaction roll back without exposing the recipient or verification token.
+            throw new VerificationDeliveryException();
         }
     }
 
@@ -164,20 +176,22 @@ public class AccountRegistrationService {
     }
 
     private static void validateEmail(String email) {
+        if (email.length() > 255) throw new IllegalArgumentException("Почта слишком длинная");
         try {
             InternetAddress address = new InternetAddress(email, true);
             address.validate();
-            if (email.length() > 255) throw new IllegalArgumentException("Почта слишком длинная");
+            if (address.isGroup() || !email.equals(address.getAddress()))
+                throw new IllegalArgumentException("Укажите корректный адрес электронной почты");
         } catch (jakarta.mail.internet.AddressException exception) {
             throw new IllegalArgumentException("Укажите корректный адрес электронной почты");
         }
     }
 
     private static void validatePassword(String password) {
-        if (password == null || password.length() < 12 || password.length() > 72
-                || password.getBytes(StandardCharsets.UTF_8).length > 72) {
-            throw new IllegalArgumentException("Пароль должен содержать от 12 до 72 байт");
-        }
+        if (password == null || password.length() < 12)
+            throw new IllegalArgumentException("Пароль должен содержать не менее 12 символов");
+        if (password.getBytes(StandardCharsets.UTF_8).length > 72)
+            throw new IllegalArgumentException("Пароль должен занимать не более 72 байт. Кириллица и эмодзи занимают больше одного байта на символ.");
     }
 
     private static String newToken() {
