@@ -16,6 +16,13 @@ INSERT INTO pickup_points (id,name,address,city,status) VALUES (21,'Учебны
 INSERT INTO participants (id,email,password_hash,full_name,email_verified,status,default_pickup_point_id)
 SELECT g, 'user' || g || '@example.test', 'fixture', 'Участник ' || g, true, 'ACTIVE', 21
 FROM generate_series(1,500) g;
+INSERT INTO roles (code,name)
+SELECT 'PARTICIPANT','Участник'
+WHERE NOT EXISTS (SELECT 1 FROM roles WHERE code='PARTICIPANT');
+INSERT INTO participant_roles (participant_id,role_id)
+SELECT p.id,r.id FROM participants p CROSS JOIN roles r
+WHERE p.id BETWEEN 1 AND 500 AND r.code='PARTICIPANT';
+
 INSERT INTO categories (id,name)
 SELECT g, 'Категория ' || g FROM generate_series(11,35) g;
 

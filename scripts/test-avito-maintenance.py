@@ -35,7 +35,7 @@ def eventually(check, timeout=90):
     raise AssertionError('Background job did not reach the expected state')
 
 
-def prepare(path):
+def avito_group():
     available=rows("""SELECT i.id,i.owner_id,i.category_id,i.condition,i.exchange_value,i.title
         FROM items i JOIN participants p ON p.id=i.owner_id
         WHERE i.id BETWEEN 2800 AND 4000 AND i.availability_status='AVAILABLE'
@@ -52,14 +52,39 @@ def prepare(path):
             if len(items)==4: break
         if len(items)==4: break
     else: raise AssertionError('No four-item fixture')
+    return items
+
+
+def prepare(path, synthetic):
+    items=api.synthetic_group(rows,4) if synthetic else avito_group()
     ids=','.join(str(r['id']) for r in items)
+    # Keep the incomplete ring closed to other offers until all explicit wishes exist.
     sql(f"UPDATE wishes SET status='CANCELLED' WHERE item_id IN ({ids}) AND status='ACTIVE'")
     for n,row in enumerate(items):
         sql(f"""UPDATE participants SET password_hash=(SELECT password_hash FROM participants WHERE id=4),
                 default_pickup_point_id={1 if n<2 else 2} WHERE id={row['owner_id']}""")
     due=rows("SELECT id FROM exchange_chains WHERE status='AWAITING_CONFIRMATION' AND confirmation_deadline<now() ORDER BY confirmation_deadline,id LIMIT 1")
-    assert due,'Expected a seeded expired proposal'
-    path.write_text(json.dumps({'items':items,'expired':due[0]['id']},ensure_ascii=False))
+    if not due:
+        # A freshly generated dataset has no overdue offers. The four control
+        # items have fixed owners and wishes and no competing prices/categories.
+        expiring=sql("SELECT propose_exchange(104,20,4,interval '1 second')")
+        assert expiring, 'Use a fresh dedicated copy with the control ring 104–107'
+        due=[{'id':int(expiring)}]
+        eventually(lambda:sql(f"SELECT confirmation_deadline<now() FROM exchange_chains WHERE id={int(expiring)}")=='t',10)
+    # No in-memory event exists for the original control pair on startup.
+    assert sql("SELECT count(*) FROM item_reservations WHERE item_id IN (101,102,103)")=='0'
+    recovery=[101,102]
+    if synthetic:
+        # Item 101 is scanned first but its wish for 102 is newer than 103's.
+        # Its second interest has no match. The open owner of 102 must
+        # receive the older compatible category request from 103.
+        sql("""BEGIN;
+            UPDATE wishes SET status='CANCELLED' WHERE item_id IN (101,102) AND status='ACTIVE';
+            INSERT INTO wishes(item_id,category_id,target_item_id,status)
+            VALUES (101,12,102,'ACTIVE'),(101,125,NULL,'ACTIVE'),(102,NULL,NULL,'ACTIVE');
+            COMMIT;""")
+        recovery=[102,103]
+    path.write_text(json.dumps({'items':items,'expired':due[0]['id'],'recovery':recovery},ensure_ascii=False))
 
 
 def run(path):
@@ -77,6 +102,9 @@ def run(path):
             AND count(*) FILTER(WHERE l.offered_item_id IN ({item_ids}))=4 ORDER BY c.id DESC LIMIT 1""")
         return candidates[0]['id'] if candidates else None
     chain=eventually(proposed)
+    recovery=','.join(str(int(item)) for item in fixture.get('recovery',[101,102]))
+    eventually(lambda:sql(f"SELECT count(*) FROM item_reservations WHERE item_id IN ({recovery})")=='2',180)
+    assert sql(f"SELECT count(DISTINCT chain_id) FROM item_reservations WHERE item_id IN ({recovery})")=='1'
     expired=fixture['expired']
     eventually(lambda:sql(f"SELECT status='CANCELLED' AND NOT EXISTS(SELECT 1 FROM item_reservations WHERE chain_id={expired}) FROM exchange_chains WHERE id={expired}")=='t')
     print(f'PASS automatic matching without calling proposals: 4-item chain {chain}; expired proposal {expired} released',flush=True)
@@ -134,5 +162,11 @@ if __name__=='__main__':
     parser=argparse.ArgumentParser()
     parser.add_argument('fixture',type=Path)
     parser.add_argument('--prepare',action='store_true')
+    parser.add_argument('--synthetic',action='store_true',help='Use the four-item 07 fixture on a fresh synthetic copy')
     args=parser.parse_args()
-    (prepare if args.prepare else run)(args.fixture)
+    if args.prepare:
+        prepare(args.fixture, args.synthetic)
+    elif args.synthetic:
+        parser.error('--synthetic is an option for --prepare')
+    else:
+        run(args.fixture)

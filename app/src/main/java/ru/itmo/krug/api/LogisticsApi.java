@@ -36,9 +36,14 @@ class LogisticsApi {
     record Handover(@Pattern(regexp="\\d{8}") @NotNull String code,@NotNull Boolean accepted,@Size(max=2000) String reason) {}
 
     @GetMapping("/transfers")
+    @Operation(summary="Мои передачи и очередь по пунктам",
+               description="Для сотрудников mine=false открывает общую очередь. При dispatch=true задайте пункт отправления pointId и назначения destinationId. В ответе будут принятые вещи, доступные для планирования рейса.")
     List<Map<String,Object>> queue(Authentication a,@RequestParam(required=false) Integer pointId,
-                                  @RequestParam(required=false) String status,@RequestParam(defaultValue="0") @Min(0) int offset) {
-        return service.queue(participant.get(a),pointId,status,offset);
+                                  @RequestParam(required=false) String status,@RequestParam(defaultValue="0") @Min(0) int offset,
+                                  @RequestParam(defaultValue="false") boolean mine,
+                                  @RequestParam(defaultValue="false") boolean dispatch,
+                                  @RequestParam(required=false) Integer destinationId) {
+        return service.queue(participant.get(a),pointId,status,offset,mine,dispatch,destinationId);
     }
 
     @GetMapping("/transfers/{id}")

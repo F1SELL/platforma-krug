@@ -155,6 +155,46 @@ VALUES (201,103,12,NULL,'ACTIVE',CURRENT_TIMESTAMP - interval '1 day'),
        (206,106,13,107,'ACTIVE',CURRENT_TIMESTAMP),
        (207,107,13,104,'ACTIVE',CURRENT_TIMESTAMP);
 
+-- Небольшие кольца входят в заданный размер синтетического каталога.
+-- Для импорта мы не подменяем ни объявления, ни их исходную стоимость.
+CREATE TEMP TABLE seed_rings (
+    item_id bigint PRIMARY KEY, receives bigint, owner_id int, category_id int,
+    title text, price numeric, preference text
+) ON COMMIT DROP;
+\if :{?avito_details_file}
+\else
+INSERT INTO seed_rings
+SELECT * FROM (VALUES
+    (1010,1011,12,116,'Городской рюкзак 18 л',1490,'exact'),
+    (1011,1012,13,115,'Велокомпьютер',1500,'exact'),
+    (1012,1013,14,110,'Кемпинговый фонарь',1505,'exact'),
+    (1013,1010,15,113,'Планшет для рисования',1495,'exact'),
+    (1014,1015,16,125,'Коврик для йоги',805,'category'),
+    (1015,1016,17,122,'Карта троп Алтая',790,'category'),
+    (1016,1017,18,119,'Керамическая статуэтка',795,'category'),
+    (1017,1018,19,116,'Тканевая сумка-шопер',800,'category'),
+    (1018,1014,20,110,'Кемпинговый фонарь',810,'category'),
+    (1019,1029,21,115,'Велокомпьютер',1190,'exact'),
+    (1029,1030,22,125,'Коврик для йоги',1200,'exact'),
+    (1030,1031,23,113,'Планшет для рисования',1205,'exact'),
+    (1031,1032,24,110,'Кемпинговый фонарь',1195,'exact'),
+    (1032,1033,25,116,'Городской рюкзак 18 л',1200,'exact'),
+    (1033,1019,26,119,'Керамическая статуэтка',1190,'open')
+) fixture WHERE :catalog_items >= 33;
+\endif
+INSERT INTO items (id,owner_id,category_id,title,description,condition,declared_value,
+                   moderation_status,availability_status,created_at)
+SELECT item_id,owner_id,category_id,title,
+       CASE WHEN owner_id%2=0 THEN 'В оригинальной упаковке, не использовали.' ELSE 'Бережное использование, без повреждений.' END,
+       CASE WHEN owner_id%2=0 THEN 'NEW' ELSE 'GOOD' END,
+       price,'APPROVED','AVAILABLE',CURRENT_TIMESTAMP-interval '14 days'
+FROM seed_rings;
+INSERT INTO wishes (id,item_id,category_id,target_item_id,desired_condition,status,created_at)
+SELECT s.item_id,s.item_id,CASE WHEN s.preference<>'open' THEN t.category_id END,
+       CASE WHEN s.preference='exact' THEN t.item_id END,
+       CASE WHEN s.preference<>'open' THEN 'GOOD' END,'ACTIVE',CURRENT_TIMESTAMP-interval '12 days'
+FROM seed_rings s JOIN seed_rings t ON t.item_id=s.receives;
+
 INSERT INTO items (id, owner_id, category_id, title, description, condition, declared_value,
                    moderated_value, moderation_status, availability_status, created_at)
 SELECT 1000+g, 12+abs(hashint4(g)::bigint)%(:members-11),
@@ -171,34 +211,61 @@ SELECT 1000+g, 12+abs(hashint4(g)::bigint)%(:members-11),
        CURRENT_TIMESTAMP - (1+g%120) * interval '1 day'
 FROM generate_series(1,:catalog_items) g
 LEFT JOIN seed_avito_items a ON a.item_id=1000+g
-LEFT JOIN seed_avito_categories ac ON ac.id=a.category_id;
+LEFT JOIN seed_avito_categories ac ON ac.id=a.category_id
+WHERE NOT EXISTS (SELECT 1 FROM seed_rings r WHERE r.item_id=1000+g);
 
--- Часть желаний на конкретный экземпляр. Вещь 1009 используется в замере очереди.
-INSERT INTO wishes (id, item_id, category_id, target_item_id, desired_condition, min_value, max_value,
-                    city, accepts_points, status, created_at)
-SELECT 1000+g, offered.id,
-       CASE WHEN g%13=0 OR g%3=0 OR EXISTS (SELECT 1 FROM seed_avito_items a WHERE a.item_id=offered.id) THEN target.category_id ELSE 100+abs(hashint4(g+62319)::bigint)%32 END,
-       CASE WHEN g%13=0 OR g%3=0 THEN target.id END,
-       CASE WHEN g%7=0 THEN 'GOOD' END,
-       CASE WHEN g%8=0 THEN greatest(offered.exchange_value-20,0) END,
-       CASE WHEN g%8=0 THEN offered.exchange_value+20 END,
-       CASE WHEN g%11=0 THEN 'Санкт-Петербург' END,
-       g%9=0,
-       CASE WHEN offered.availability_status='ARCHIVED' THEN 'FULFILLED'
-            WHEN offered.availability_status='DRAFT' OR g%23=0 THEN 'CANCELLED' ELSE 'ACTIVE' END,
-       offered.created_at + g%900 * interval '1 minute'
-FROM generate_series(1,:catalog_items) g
-JOIN items offered ON offered.id=1000+g
-JOIN items target ON target.id=1000+CASE WHEN g%13=0 THEN 9 ELSE 1+g%:catalog_items END;
+-- Формируем интересы в ценовых группах шириной 20 баллов. Одно место
+-- в каждом круге на владельца. Соседи по кругу всегда разные люди.
+CREATE TEMP TABLE seed_targets ON COMMIT DROP AS
+WITH eligible AS (
+    SELECT i.id, i.owner_id, floor(i.exchange_value/20) AS band,
+           row_number() OVER (PARTITION BY floor(i.exchange_value/20), i.owner_id ORDER BY i.id) AS turn
+    FROM items i JOIN participants p ON p.id=i.owner_id
+    WHERE i.id>1000 AND i.availability_status='AVAILABLE' AND i.moderation_status='APPROVED'
+      AND p.status='ACTIVE' AND p.email_verified
+      AND NOT EXISTS (SELECT 1 FROM seed_rings r WHERE r.item_id=i.id)
+), numbered AS (
+    SELECT id,band,turn,(row_number() OVER (PARTITION BY band,turn ORDER BY id)-1)/(4+band::bigint%3) AS batch
+    FROM eligible
+)
+SELECT id, nullif(coalesce(lead(id) OVER circle,first_value(id) OVER circle),id) AS target
+FROM numbered
+WINDOW circle AS (PARTITION BY band,turn,batch ORDER BY id);
+ALTER TABLE seed_targets ADD PRIMARY KEY(id);
+
+-- Для одиночной строки на границе группы ищем ближайшую доступную цель
+-- в пределах допуска. Не создаём фиктивных цен и не строим все пары.
+UPDATE seed_targets st SET target=(
+    SELECT t.id FROM items i JOIN items t ON t.exchange_value BETWEEN i.exchange_value-20 AND i.exchange_value+20
+    JOIN participants p ON p.id=t.owner_id
+    WHERE i.id=st.id AND t.id>1000 AND t.owner_id<>i.owner_id
+      AND t.availability_status='AVAILABLE' AND t.moderation_status='APPROVED'
+      AND p.status='ACTIVE' AND p.email_verified
+      AND NOT EXISTS (SELECT 1 FROM seed_rings r WHERE r.item_id=t.id)
+    ORDER BY abs(i.exchange_value-t.exchange_value),t.id LIMIT 1
+) WHERE st.target IS NULL;
+
+INSERT INTO wishes (id,item_id,category_id,target_item_id,desired_condition,status,created_at)
+SELECT i.id,i.id,
+       CASE WHEN t.id IS NOT NULL THEN t.category_id
+            WHEN i.exchange_value<300 THEN i.category_id END,
+       CASE WHEN i.id%4<>0 THEN t.id END,
+       CASE WHEN i.id%3=0 THEN t.condition WHEN i.id%7=0 AND t.id IS NOT NULL THEN 'GOOD' END,
+       'ACTIVE',i.created_at + interval '1 hour'
+FROM seed_targets st JOIN items i ON i.id=st.id LEFT JOIN items t ON t.id=st.target;
+
+-- Второй интерес к категории не заменяет точный выбор. Сохраняем
+-- исторические статусы и у недоступных карточек, не включая их в подбор.
+INSERT INTO wishes (id,item_id,category_id,status,created_at)
+SELECT i.id+:catalog_items,i.id,t.category_id,'ACTIVE',i.created_at+interval '2 hours'
+FROM seed_targets st JOIN items i ON i.id=st.id JOIN items t ON t.id=st.target
+WHERE i.id%5=0 AND i.id%4<>0;
 
 INSERT INTO wishes (id,item_id,category_id,status,created_at)
-SELECT 1000+:catalog_items+g, offered.id,
-       CASE WHEN EXISTS (SELECT 1 FROM seed_avito_items a WHERE a.item_id=offered.id) THEN target.category_id ELSE 100+g%32 END,
-       'ACTIVE', offered.created_at + interval '1 day'
-FROM generate_series(1,:catalog_items) g
-JOIN items offered ON offered.id=1000+g
-JOIN items target ON target.id=1000+1+(g+2)%:catalog_items
-WHERE g%5=0 AND offered.availability_status='AVAILABLE';
+SELECT i.id,i.id,i.category_id,CASE WHEN i.availability_status='ARCHIVED' THEN 'FULFILLED' ELSE 'CANCELLED' END,
+       i.created_at+interval '1 hour'
+FROM items i WHERE i.id>1000 AND NOT EXISTS (SELECT 1 FROM seed_targets st WHERE st.id=i.id)
+  AND NOT EXISTS (SELECT 1 FROM seed_rings r WHERE r.item_id=i.id);
 
 \echo Состав цепочек, согласования и резервы
 CREATE TEMP TABLE seed_history ON COMMIT DROP AS
@@ -395,6 +462,25 @@ FROM exchange_chains c;
 \else
 \ir 13_демо_фотографии.sql
 \endif
+
+-- Проверяем только что созданные данные, до возможных действий участников.
+DO $$
+BEGIN
+    IF EXISTS (
+        SELECT 1 FROM seed_targets s JOIN items src ON src.id=s.id
+        LEFT JOIN wishes w ON w.item_id=src.id AND w.id=src.id
+        LEFT JOIN items dst ON dst.id=s.target
+        WHERE w.status IS DISTINCT FROM 'ACTIVE' OR (s.target IS NOT NULL AND (
+            src.owner_id=dst.owner_id OR abs(src.exchange_value-dst.exchange_value)>20
+            OR w.category_id IS DISTINCT FROM dst.category_id
+            OR (w.target_item_id IS NOT NULL AND w.target_item_id<>dst.id)))
+    ) THEN RAISE EXCEPTION 'Проверьте цели сгенерированных желаний'; END IF;
+    IF EXISTS (
+        SELECT 1 FROM seed_rings r WHERE NOT EXISTS (
+            SELECT 1 FROM photos p WHERE p.item_id=r.item_id AND p.file_name LIKE 'demo-catalog-%' AND p.size_bytes>100)
+    ) THEN RAISE EXCEPTION 'Для контрольных обменов нужны демонстрационные фотографии'; END IF;
+END;
+$$;
 
 -- Сначала выполняем отложенные проверки. ALTER SEQUENCE … RESTART откатится при ошибке.
 SET CONSTRAINTS ALL IMMEDIATE;

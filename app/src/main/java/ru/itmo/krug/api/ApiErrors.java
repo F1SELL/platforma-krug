@@ -2,6 +2,7 @@ package ru.itmo.krug.api;
 
 import jakarta.validation.ConstraintViolationException;
 import java.sql.SQLException;
+import org.springframework.web.server.ResponseStatusException;
 import java.util.Map;
 import org.postgresql.util.PSQLException;
 import org.springframework.dao.DataAccessException;
@@ -13,6 +14,11 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 
 @RestControllerAdvice(basePackages = "ru.itmo.krug.api")
 class ApiErrors {
+    @ExceptionHandler(ResponseStatusException.class)
+    ProblemDetail rejected(ResponseStatusException error) {
+        return error.getBody();
+    }
+
     @ExceptionHandler(IllegalArgumentException.class)
     ProblemDetail invalid(IllegalArgumentException error) {
         return ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, error.getMessage());

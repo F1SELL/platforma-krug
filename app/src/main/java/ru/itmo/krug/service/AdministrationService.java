@@ -4,6 +4,7 @@ import static ru.itmo.krug.service.ExchangeService.*;
 
 import java.util.List;
 import java.util.Map;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import ru.itmo.krug.repository.ExchangeStore;
@@ -12,7 +13,11 @@ import ru.itmo.krug.security.CurrentParticipant.Actor;
 @Service
 public class AdministrationService {
     private final ExchangeStore store;
-    public AdministrationService(ExchangeStore store) { this.store=store; }
+    private final ApplicationEventPublisher events;
+    public AdministrationService(ExchangeStore store, ApplicationEventPublisher events) {
+        this.store=store;
+        this.events=events;
+    }
     public enum Role { PARTICIPANT, OPERATOR, ARBITER, ADMIN }
     public enum Status { ACTIVE, BLOCKED }
 
@@ -29,11 +34,28 @@ public class AdministrationService {
     }
 
     @Transactional
-    public void update(Actor actor,String name,String phone,Integer point) {
-        if (point!=null && !store.exists("SELECT EXISTS(SELECT 1 FROM @krug@.pickup_points WHERE id=? AND status='ACTIVE')",point))
+    public void update(Actor actor,String name,String phone,boolean phonePresent,Integer point,boolean pointPresent) {
+        var current=store.row("SELECT phone,default_pickup_point_id FROM @krug@.participants WHERE id=? FOR UPDATE",actor.id())
+                .orElseThrow(ExchangeService::missing);
+        Integer previous=(Integer)current.get("default_pickup_point_id");
+        if (!pointPresent) point=previous;
+        if (!phonePresent) phone=(String)current.get("phone");
+        boolean moved=!java.util.Objects.equals(previous,point);
+        if (pointPresent && point!=null && store.row(
+                "SELECT id FROM @krug@.pickup_points WHERE id=? AND status='ACTIVE' FOR SHARE",point).isEmpty())
             throw new IllegalArgumentException("Пункт выдачи недоступен");
+        if (moved && point==null && store.exists("""
+                SELECT EXISTS(SELECT 1 FROM @krug@.chain_participants p JOIN @krug@.exchange_chains c ON c.id=p.chain_id
+                    WHERE p.participant_id=? AND c.status='AWAITING_CONFIRMATION' AND c.confirmation_deadline>now())
+                """,actor.id())) throw conflict("На согласовании есть обмен. Выберите другой пункт выдачи");
         store.change("UPDATE @krug@.participants SET full_name=?,phone=NullIf(?,''),default_pickup_point_id=?,updated_at=now() WHERE id=?",
                 name.trim(), phone==null?null:phone.trim(),point,actor.id());
+        if (moved && point!=null) {
+            store.rows("""
+                    SELECT id FROM @krug@.items
+                    WHERE owner_id=? AND moderation_status='APPROVED' AND availability_status='AVAILABLE'
+                    """,actor.id()).forEach(row->events.publishEvent(new MatchingRequested(((Number)row.get("id")).longValue())));
+        }
         store.audit(actor.id(),"PROFILE_UPDATED","participants",(long) actor.id(),null);
     }
 
@@ -54,11 +76,12 @@ public class AdministrationService {
         store.row("SELECT id FROM @krug@.participants WHERE id=? FOR UPDATE",target).orElseThrow(ExchangeService::missing);
         if (!assigned && role==Role.ADMIN && activeAdmin(target,adminRole.get("id")) && activeAdmins(adminRole.get("id"))<=1)
             throw conflict("Должен остаться действующий администратор");
+        if (!assigned && role==Role.PARTICIPANT) requireNoActiveChains(target);
         int changed=assigned?store.change("""
                 INSERT INTO @krug@.participant_roles(participant_id,role_id) SELECT ?,id FROM @krug@.roles WHERE code=?
                 ON CONFLICT DO NOTHING
                 """,target,role.name()):store.change("""
-                DELETE FROM @krug@.participant_roles pr USING roles r WHERE pr.role_id=r.id AND pr.participant_id=? AND r.code=?
+                DELETE FROM @krug@.participant_roles pr USING @krug@.roles r WHERE pr.role_id=r.id AND pr.participant_id=? AND r.code=?
                 """,target,role.name());
         if (changed>0) store.audit(actor.id(),assigned?"ROLE_GRANTED":"ROLE_REVOKED","participants",(long)target,role.name());
     }
@@ -71,10 +94,7 @@ public class AdministrationService {
         if (next==Status.BLOCKED) {
             if (activeAdmin(target,adminRole.get("id")) && activeAdmins(adminRole.get("id"))<=1)
                 throw conflict("Должен остаться действующий администратор");
-            if (store.exists("""
-                    SELECT EXISTS(SELECT 1 FROM @krug@.chain_participants p JOIN @krug@.exchange_chains c ON c.id=p.chain_id
-                    WHERE p.participant_id=? AND c.status IN ('AWAITING_CONFIRMATION','CONFIRMED','IN_PROGRESS'))
-                    """,target)) throw conflict("Сначала урегулируйте активные цепочки участника");
+            requireNoActiveChains(target);
         }
         if (store.change("UPDATE @krug@.participants SET status=?,updated_at=now() WHERE id=? AND status<>'DELETED'",next.name(),target)!=1)
             throw conflict("Аккаунт удалён");
@@ -152,6 +172,13 @@ public class AdministrationService {
                 GROUP BY details->>'remote_addr' HAVING count(DISTINCT participant_id)>1
                 ORDER BY accounts DESC LIMIT 50
                 """);
+    }
+
+    private void requireNoActiveChains(int target) {
+        if (store.exists("""
+                SELECT EXISTS(SELECT 1 FROM @krug@.chain_participants p JOIN @krug@.exchange_chains c ON c.id=p.chain_id
+                WHERE p.participant_id=? AND c.status IN ('AWAITING_CONFIRMATION','CONFIRMED','IN_PROGRESS'))
+                """,target)) throw conflict("Сначала урегулируйте активные цепочки участника");
     }
 
     private boolean activeAdmin(int participant,Object roleId) {

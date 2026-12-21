@@ -95,17 +95,19 @@ def owner(row):
     return api.Browser(row['owner_id'])
 
 
-def prepare(items):
+def prepare(items, photo_prefix='avito-'):
     for index, row in enumerate(items):
         browser = owner(row)
         profile = browser.request('GET', '/api/profile')['profile']
         browser.request('PATCH', '/api/profile', {'fullName': profile['full_name'],
                         'phone': profile.get('phone'), 'pickupPointId': 1 + index % 2}, 204)
         details = browser.request('GET', f"/api/items/{row['id']}")
-        assert any(p['file_name'].startswith('avito-') for p in details['photos'])
+        assert any(p['file_name'].startswith(photo_prefix) for p in details['photos'])
         for wish in details['wishes']:
             if wish['status'] == 'ACTIVE':
                 browser.request('DELETE', f"/api/items/{row['id']}/wishes/{wish['id']}", expected=204)
+        # This fixture needs an incomplete path to stay incomplete until the last wish.
+        browser.request('PUT', f"/api/items/{row['id']}/open-to-offers", {'enabled':False}, expected=204)
         row['point'] = 1 + index % 2
 
 
@@ -361,9 +363,26 @@ def incident_and_return():
     admin.post(f'/api/exchanges/{chain}/cancel',{'reason':'Открытая претензия'},409)
     admin.post(f'/api/disputes/{claim}/assign',{'arbiterId':9},204)
     arbiter.post(f'/api/disputes/{claim}/resolve',{'outcome':'RETURN','explanation':'Вернуть вещи владельцам'},204)
+    # A pending return must block a second decision on the same transfer.
+    recipient.post('/api/disputes',{'chainId':chain,'transferId':route['id'],'type':'CLAIM','reason':'Повторный возврат'},409)
     # Advance only the test fixture's appeal clock.
     db(f"UPDATE disputes SET opened_at=now()-interval '26 hours', resolved_at=now()-interval '25 hours' WHERE id={claim}")
+    # Reproduce historical duplicate decisions on this isolated fixture only.
+    duplicates=db(f"""INSERT INTO disputes(chain_id,transfer_id,opened_by,responsible_arbiter_id,dispute_type,
+                                          status,reason,decision_text,outcome,opened_at,resolved_at)
+        SELECT chain_id,transfer_id,opened_by,responsible_arbiter_id,dispute_type,
+               status,reason,decision_text,outcome,opened_at,resolved_at
+        FROM disputes CROSS JOIN generate_series(1,2) WHERE id={claim} RETURNING id""").splitlines()
+    assert len(duplicates)==2
     admin.post(f'/api/disputes/{claim}/settle',expected=204)
+    admin.post(f'/api/disputes/{duplicates[0]}/settle',expected=204)
+    returned=operator.request('GET',f"/api/transfers/{route['id']}")['transfer']
+    assert returned['return_required'] and not returned['can_pickup'] and returned['code_expires_at'] is None
+    recipient.post(f"/api/transfers/{route['id']}/code",expected=409)
+    operator.post(f"/api/transfers/{route['id']}/return",{'note':'Возврат отправителю'},204)
+    admin.post(f'/api/disputes/{duplicates[1]}/settle',expected=204)
+    once=operator.request('GET',f"/api/transfers/{route['id']}")['transfer']
+    assert once['final_outcome']=='RETURNED' and not once['return_required']
     assert not admin.post(f'/api/exchanges/{chain}/cancel',{'reason':'Возврат из-за инцидента'})['completed']
     for t in detail(chain)['transfers']:
         if t['return_required']:
@@ -428,9 +447,9 @@ def expiry_and_role_changes():
     else:
         items=group(4)
         ring(items)
-        chain=propose(items[0],4)
-        # Simulate wall-clock passage only for this known isolated test fixture.
-        db(f"BEGIN; ALTER TABLE exchange_chains DISABLE TRIGGER exchange_chains_transition_trg; UPDATE exchange_chains SET confirmation_deadline=now()-interval '1 second' WHERE id={chain}; ALTER TABLE exchange_chains ENABLE TRIGGER exchange_chains_transition_trg; COMMIT")
+        # Issue a short-lived real offer. Do not disable the immutability trigger.
+        chain=int(db(f"SELECT propose_exchange({items[0]['id']},20,4,interval '1 second')"))
+        db(f"SELECT pg_sleep(greatest(0,extract(epoch FROM confirmation_deadline-clock_timestamp()))+0.05) FROM exchange_chains WHERE id={chain}")
         assert any(r['chainId']==chain for r in admin.post('/api/exchanges/expire?limit=1000'))
         assert detail(chain)['chain']['status']=='CANCELLED' and not detail(chain)['reservations']
     target=rows("""SELECT p.id FROM participants p WHERE p.email_verified AND p.status='ACTIVE' AND p.id>11
@@ -472,8 +491,11 @@ def wish_filters():
     browser.post(refresh,{'tolerance':-1},400)
     browser.request('GET',f"/api/exchanges/cycles/{source['id']}?tolerance=-1",expected=400)
     wrong_condition='NEW' if target['condition']!='NEW' else 'USED'
+    soft={'categoryId':target['category_id'],'targetItemId':target['id'],'desiredCondition':wrong_condition}
+    wid=browser.post(path,soft,201)['id']
+    assert browser.post(refresh,search)['outgoing']==1
+    browser.request('DELETE',path+'/'+str(wid),expected=204)
     unsuitable=[
-        {'categoryId':target['category_id'],'targetItemId':target['id'],'desiredCondition':wrong_condition},
         {'categoryId':target['category_id'],'targetItemId':target['id'],'minValue':target['exchange_value']+1},
         {'categoryId':target['category_id'],'targetItemId':target['id'],'city':'Заведомо отсутствующий город'},
     ]
@@ -524,7 +546,17 @@ def main():
     parser.add_argument('--ui-mode',choices=['mixed','exact','category'],default='mixed')
     parser.add_argument('--case',choices=['all','exact','category','branch','accounts','legacy','priority','incident','refusal','expiry','filters'],default='all')
     parser.add_argument('--coverage-file',type=Path)
+    parser.add_argument('--synthetic',action='store_true',help='Use 07 demo photos for a browser fixture without Avito archives')
     args=parser.parse_args()
+    if args.synthetic:
+        if not args.ui_fixture or args.ui_size not in (4,5,6) or (args.ui_mode!='exact' and args.ui_size!=5):
+            parser.error('--synthetic needs --ui-fixture and either --ui-mode exact --ui-size 4/5/6 or --ui-size 5')
+        api.wait_ready()
+        items=api.synthetic_group(rows,args.ui_size)
+        prepare(items,'demo-catalog-')
+        args.ui_fixture.write_text(json.dumps(items,ensure_ascii=False))
+        print(f'Synthetic UI fixture ready: {[r["id"] for r in items]}')
+        return
     api.wait_ready()
     # Test fixture access only; production/demo passwords are untouched.
     db("""UPDATE participants SET password_hash=(SELECT password_hash FROM participants WHERE id=4)

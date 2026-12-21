@@ -1,6 +1,5 @@
 package ru.itmo.krug.service;
 
-import java.math.BigDecimal;
 import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.Set;
@@ -22,9 +21,12 @@ class ExchangeMaintenance {
     private final AccountingService accounts;
 
     private final Set<Long> queued=Collections.synchronizedSet(new LinkedHashSet<>());
+    private final MatchingSettings settings;
     private long scanCursor;
 
-    ExchangeMaintenance(ExchangeStore store,TransactionTemplate transactions,AccountingService accounts) {
+    ExchangeMaintenance(ExchangeStore store,TransactionTemplate transactions,AccountingService accounts,
+                        MatchingSettings settings) {
+        this.settings=settings;
         this.store=store;
         this.transactions=transactions;
         this.accounts=accounts;
@@ -43,11 +45,12 @@ class ExchangeMaintenance {
                 .forEach(queued::add);
         synchronized (queued) {
             var next=queued.iterator();
-            while (candidates.size()<8 && next.hasNext()) {
+            while (candidates.size()<6 && next.hasNext()) {
                 candidates.add(next.next());
                 next.remove();
             }
         }
+        // Leave capacity for recovery even under continuous publication.
         int remaining=8-candidates.size();
         if (remaining>0) {
             var page=store.rows("""
@@ -64,9 +67,26 @@ class ExchangeMaintenance {
             }
             if (page.size()<remaining) scanCursor=0;
         }
+        Set<Long> attempted=new LinkedHashSet<>();
         candidates.forEach(id -> {
             try {
-                transactions.executeWithoutResult(tx -> store.propose(id,new BigDecimal("20.00"),6,24));
+                // Ask SQL for one eligible path, including category wishes and alternatives.
+                // Start at the open item requested by an explicit wish so that all
+                // competing interests are ranked before reservations are acquired.
+                Long start=store.id("""
+                        SELECT (SELECT coalesce((
+                            SELECT c.item_ids[edge.pos]
+                            FROM generate_subscripts(c.wish_ids,1) AS edge(pos)
+                            JOIN @krug@.wishes current_wish ON current_wish.id=c.wish_ids[edge.pos]
+                            JOIN @krug@.wishes incoming ON incoming.id=c.wish_ids[
+                                CASE WHEN edge.pos=1 THEN cardinality(c.wish_ids) ELSE edge.pos-1 END]
+                            WHERE current_wish.category_id IS NULL AND incoming.category_id IS NOT NULL
+                            ORDER BY edge.pos LIMIT 1
+                        ),c.item_ids[1])
+                        FROM @krug@.krug_search_cycles(?,?,?,1,true) c)
+                        """,id,settings.tolerance(),settings.maxItems());
+                if (start!=null && attempted.add(start))
+                    transactions.executeWithoutResult(tx -> store.propose(start,settings.tolerance(),settings.maxItems(),settings.confirmationHours()));
             } catch (RuntimeException error) {
                 LOG.warn("Автоматический подбор отложен для вещи {}",id,error);
             }
@@ -95,14 +115,14 @@ class ExchangeMaintenance {
                         JOIN @krug@.pickup_points p ON p.id=t.destination_pickup_point_id
                         LEFT JOIN @krug@.shipments s ON s.id=t.shipment_id
                         LEFT JOIN @krug@.link_intake_records a ON a.transfer_id=t.id AND a.outcome='ACCEPTED'
-                        WHERE t.delivery_status='READY_FOR_PICKUP'
+                        WHERE t.delivery_status='READY_FOR_PICKUP' AND t.final_outcome IS NULL AND NOT t.return_required
                     )
                     UPDATE @krug@.transfers t SET storage_fee_due=t.storage_fee_due + c.storage_fee_per_day *
                         floor(extract(epoch FROM (now()-c.charged_until))/86400),
                         storage_charged_until=c.charged_until+
                         interval '1 day' * floor(extract(epoch FROM (now()-c.charged_until))/86400)
                     FROM chargeable c WHERE t.id=c.id AND t.delivery_status='READY_FOR_PICKUP'
-                        AND c.charged_until<=now()-interval '24 hours'
+                        AND t.final_outcome IS NULL AND NOT t.return_required AND c.charged_until<=now()-interval '24 hours'
                     """);
             accounts.reconcileAccounts(null);
         });

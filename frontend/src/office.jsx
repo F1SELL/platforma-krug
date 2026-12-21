@@ -1,25 +1,68 @@
 import React,{useState} from 'react';
-import {Action,amount,date,desc,Disclosure,field,Form,Grid,label,money,named,note,number,Pager,Panel,Photos,post,positiveId,request,required,Result,rowsTime,select,Status,Upload,useData,yesNo} from './ui.jsx';
+import {Action,amount,date,desc,Disclosure,field,Form,Grid,label,money,named,note,number,Pager,Panel,Photos,pickupPointLabel,post,positiveId,request,required,Result,rowsTime,select,Status,Upload,useData,yesNo} from './ui.jsx';
 
 const claimFields=[field('reason','Краткая причина',{...required,maxLength:200}),note('description','Подробности',{maxLength:4000})];
+function ClaimEditor({env,context}) {
+  const [page,setPage]=useState(0);
+  const [chain,setChain]=useState(context?.chainId??null);
+  const [transfer,setTransfer]=useState(context?.transferId??'');
+  const staff=env.has('OPERATOR')||env.has('ADMIN');
+  const exchanges=useData(!chain?'/api/exchanges?section=claimable&offset='+page*50:null,env.revision);
+  const detail=useData(chain?'/api/exchanges/'+chain:null,env.revision);
+  const data=detail.data;
+  const mine=data?.links.find(link=>link.offered_owner_id===env.actor.id);
+  const selected=data?.transfers.find(t=>t.id===Number(transfer));
+  return <>
+    {!chain ? <Result state={exchanges}>{rows=><>
+      {rows.length ? <label>Обмен
+        <select value="" onChange={event=>setChain(Number(event.target.value))}>
+          <option value="" disabled>Выберите обмен</option>
+          {rows.map(r=><option key={r.id} value={r.id}>№{r.id} · {r.offered_title ? r.offered_title+' → '+r.desired_title : r.links+' вещей'} · {label(r.status)}</option>)}
+        </select>
+      </label> : <p className="muted">{page?'На этой странице больше нет обменов.':'Сейчас нет обменов для обращения. Претензию можно подать после подтверждения обмена и в течение суток после завершения.'}</p>}
+      <Pager page={page} hasNext={rows.length===50} onChange={setPage}/>
+    </>}</Result> : <>
+      <div className="meta"><b>Обмен №{chain}</b>
+        <button type="button" className="text-button" onClick={()=>{setChain(null);setTransfer('');}}>Выбрать другой обмен</button>
+      </div>
+      <Result state={detail}>{({transfers})=><>
+        {mine && <p>Вы отдаёте «{mine.offered_title}» и получаете «{mine.desired_title}».</p>}
+        <label>К чему относится обращение
+          <select value={selected?.id??''} onChange={event=>setTransfer(event.target.value)}>
+            <option value="">Ко всему обмену</option>
+            {transfers.map(t=><option key={t.id} value={t.id}>{t.title} · {t.sender_id===env.actor.id?'вы отдаёте':t.recipient_id===env.actor.id?'вы получаете':'передача №'+t.id}</option>)}
+          </select>
+        </label>
+      </>}</Result>
+    </>}
+    <Form fields={[...(staff?[select('type','Тип обращения',['CLAIM','INCIDENT'],{...required,value:env.has('OPERATOR')&&!env.has('PARTICIPANT')?'INCIDENT':'CLAIM'})]:[]),...claimFields]}
+      button="Отправить обращение" disabled={!data || !!detail.error}
+      submit={b=>post('/api/disputes',{type:'CLAIM',...b,chainId:chain,transferId:selected?.id??null})}
+      after={r=>env.go('disputes',r.id,'Обращение принято')}/>
+  </>;
+}
+
 export function Disputes({env,focus,context}) {
   const [page,setPage]=useState(0);
-  const claims=useData('/api/disputes?offset='+page*50,env.revision);
+  const claims=useData(focus?null:'/api/disputes?offset='+page*50,env.revision);
+  if (focus) return <>
+    <button className="secondary back-link" onClick={()=>env.go('disputes')}>К списку обращений</button>
+    <DisputeDetail key={focus} id={focus} env={env}/>
+  </>;
   return <>
-    {(env.has('PARTICIPANT')||env.has('OPERATOR')) && <details className="disclosure" open={context?.chainId ? true : undefined}>
-      <summary>Открыть обращение</summary>
-      <Form key={context?.transferId??context?.chainId??'new'} fields={[
-        number('chainId','Номер цепочки',{...positiveId,value:context?.chainId}),
-        number('transferId','Номер передачи, если известен',{min:1,step:1,value:context?.transferId}),
-        select('type','Тип обращения',env.has('OPERATOR')?['CLAIM','INCIDENT']:['CLAIM'],{...required,value:env.has('OPERATOR')?'INCIDENT':'CLAIM'}),
-        ...claimFields]} button="Отправить обращение" reset
-        submit={b=>post('/api/disputes',b)} after={r=>env.go('disputes',r.id,'Обращение принято')}/>
-    </details>}
-    {focus && <DisputeDetail id={focus} env={env}/>}
+    {(env.has('PARTICIPANT')||env.has('OPERATOR')||env.has('ADMIN')) &&
+      <details className="disclosure" key={[context?.chainId,context?.transferId].join('-')} open={!!context?.chainId}>
+        <summary>Открыть обращение</summary>
+        <ClaimEditor env={env} context={context}/>
+      </details>}
     <Panel title="Обращения">
       <Result state={claims}>{rows=><>
-        <Grid rows={rows} columns={[[ 'id','Обращение',v=><button className="text-button" onClick={()=>env.go('disputes',v)}>№{v}</button>],
-          desc('dispute_type','Тип'),['chain_id','Цепочка'],['reason','Причина'],desc('status','Состояние'),['opened_at','Открыто',date]]}/>
+        {!rows.length && <p className="muted">{page?'На этой странице больше нет обращений.':'Здесь появятся обращения и решения по ним.'}</p>}
+        {rows.map(row=><button type="button" key={row.id} className="claim-row" onClick={()=>env.go('disputes',row.id)}>
+          <span><small>{label(row.dispute_type)} №{row.id} · Обмен №{row.chain_id} · {date(row.opened_at)}</small>
+            <strong>{row.reason}</strong></span>
+          <Status value={row.status}/>
+        </button>)}
         <Pager page={page} hasNext={rows.length===50} onChange={setPage}/>
       </>}</Result>
     </Panel>
@@ -27,62 +70,125 @@ export function Disputes({env,focus,context}) {
 }
 function DisputeDetail({id,env}) {
   const detail=useData('/api/disputes/'+id,env.revision);
-  return <Panel title={'Обращение №'+id}><Result state={detail}>{({dispute:d,votes,photos})=>{
+  const [outcome,setOutcome]=useState('');
+  return <Panel title={'Обращение №'+id}><Result state={detail}>{({dispute:d,votes,photos,arbiters})=>{
     const appeal=d.dispute_type==='APPEAL';
     const open=['OPEN','IN_REVIEW'].includes(d.status);
     const owner=env.actor.id===d.opened_by;
     const assigned=env.actor.id===d.responsible_arbiter_id;
     return <>
       <div className="meta"><Status value={d.status}/><span>{label(d.dispute_type)}</span>
-        <button className="text-button" onClick={()=>env.go('exchanges',d.chain_id)}>Цепочка №{d.chain_id}</button>
-        {d.parent_dispute_id && <button className="text-button" onClick={()=>env.go('disputes',d.parent_dispute_id)}>Исходная претензия</button>}</div>
+        {d.can_view_chain ? <button className="text-button" onClick={()=>env.go('exchanges',d.chain_id)}>Обмен №{d.chain_id}</button>
+          : <span>Обмен №{d.chain_id}</span>}
+      </div>
       <h3>{d.reason}</h3><p>{d.description}</p>
-      {d.decision_text && <p><b>Решение.</b> {d.decision_text} {d.compensation_amount && `Компенсация ${d.compensation_amount} баллов.`}</p>}
-      <Photos files={photos}/>
+      {appeal && <p>Решение по обращению №{d.parent_dispute_id} — {label(d.original_outcome)}. {d.original_decision}</p>}
+      {d.decision_text && <p><b>{label(d.outcome)}.</b> {d.decision_text} {d.compensation_amount && `Компенсация ${d.compensation_amount} баллов.`}</p>}
+      {d.appeal_id && <p>Апелляция №{d.appeal_id} · {label(d.appeal_status)} {d.appeal_outcome&&label(d.appeal_outcome)}
+        {d.can_view_appeal &&
+          <> <button className="text-button" onClick={()=>env.go('disputes',d.appeal_id)}>Открыть апелляцию</button></>}
+      </p>}
+      {!appeal && !d.appeal_id && d.within_deadline && <p>Апелляцию можно подать до {date(d.appeal_deadline)}.</p>}
+      {d.await_arrival && !d.settled && <p className="muted">Исполнить решение можно после окончания перевозки.</p>}
+      {d.settled && <p className="notice">Решение исполнено</p>}
+      {d.can_view_evidence ? <Photos files={photos}/> : <p className="muted">Фотографии станут доступны после назначения.</p>}
       {open && (owner||assigned||env.has('ADMIN')) && <Upload path={`/api/disputes/${id}/photos`} after={()=>env.changed('Доказательство добавлено')}/>}
       {open && !appeal && env.has('ADMIN') && <Disclosure title="Назначить арбитра">
-        <Form fields={[number('arbiterId','Номер арбитра',positiveId)]} button="Назначить"
+        {arbiters.length ? <Form fields={[select('arbiterId','Арбитр',arbiters.map(a=>[a.id,a.full_name+' · №'+a.id]),{...required,as:'number',value:d.responsible_arbiter_id})]} button="Назначить"
           submit={b=>post(`/api/disputes/${id}/assign`,b)} after={()=>env.changed('Арбитр назначен')}/>
+          : <p>Нет доступных арбитров, которые не участвуют в этом обмене.</p>}
       </Disclosure>}
-      {open && !appeal && env.has('ARBITER') && !d.responsible_arbiter_id &&
+      {d.can_take &&
         <Action run={()=>post(`/api/disputes/${id}/assign`)} after={()=>env.changed('Обращение принято в работу')}>Взять в работу</Action>}
       {open && !appeal && assigned && env.has('ARBITER') && <Disclosure title="Вынести решение">
-        <Form fields={[select('outcome','Решение',['CONTINUE','RETURN','COMPENSATE','DISMISS'],required),
-          note('explanation','Обоснование',{required:true,maxLength:4000}),number('compensation','Баллы компенсации',{min:0.01,step:0.01})]}
+        <Form fields={[select('outcome','Решение',['CONTINUE',...(d.return_possible?['RETURN']:[]),...(d.can_compensate?['COMPENSATE']:[]),'DISMISS'],
+            {...required,value:outcome,onChange:e=>setOutcome(e.target.value)}),
+          note('explanation','Обоснование',{required:true,maxLength:4000}),...(outcome==='COMPENSATE'?[number('compensation','Баллы компенсации',{...required,min:0.01,step:0.01})]:[])]}
           button="Записать решение" submit={b=>post(`/api/disputes/${id}/resolve`,b)}
           after={()=>env.changed('Решение записано')}/>
       </Disclosure>}
-      {!open && !appeal && env.has('PARTICIPANT') && d.status==='RESOLVED' && <Disclosure title="Подать апелляцию">
+      {d.can_appeal && <Disclosure title="Подать апелляцию">
         <Form fields={claimFields} button="Подать апелляцию" submit={b=>post(`/api/disputes/${id}/appeal`,b)}
           after={r=>env.go('disputes',r.id,'Апелляция зарегистрирована')}/>
       </Disclosure>}
       {appeal && <Grid rows={votes} columns={[['arbiter_id','Арбитр'],['decision','Голос'],['comment','Обоснование'],['voted_at','Дата',date]]}/>}
-      {open && appeal && env.has('ARBITER') && !votes.some(v=>v.arbiter_id===env.actor.id) && <Disclosure title="Голосование по апелляции">
+      {d.can_vote && <Disclosure title="Голосование по апелляции">
         <Form fields={[select('decision','Голос',['UPHOLD','REVERSE','PARTIAL'],required),note('note','Комментарий')]}
-          button="Отправить голос" submit={b=>post(`/api/disputes/${id}/votes`,b)} after={()=>env.changed('Голос учтён')}/>
+          button="Отправить голос" submit={b=>post(`/api/disputes/${id}/votes`,b)} after={r=>r.status==='RESOLVED'?env.go('disputes',null,'Голос учтён. Голосование завершено'):env.changed('Голос учтён')}/>
       </Disclosure>}
-      {!open && !appeal && env.has('ADMIN') && d.status==='RESOLVED' &&
+      {d.can_settle &&
         <Action run={()=>post(`/api/disputes/${id}/settle`)} after={()=>env.changed('Исполнение решения зафиксировано')}>Исполнить решение</Action>}
     </>;
   }}</Result></Panel>;
 }
 
-export function Profile({env}) {
+const profileActions={
+  PROFILE_UPDATED:'Обновлены данные профиля', ROLE_GRANTED:'Назначена роль', ROLE_REVOKED:'Отозвана роль',
+  REGISTRATION_PENDING:'Запрошена регистрация', EMAIL_VERIFIED:'Почта подтверждена',
+  ACCOUNT_ACTIVE:'Доступ восстановлен', ACCOUNT_BLOCKED:'Доступ ограничен', VERIFICATION_RESENT:'Запрошено новое письмо',
+};
+
+export function Profile({env,context}) {
   const profile=useData('/api/profile',env.revision);
+  const back=context?.returnTo;
   return <Panel title="Личные данные"><Result state={profile}>{({profile:p,history,roles})=><>
     <p>{p.email} · {roles.map(label).join(', ')}</p>
-    <Form fields={[field('fullName','Имя',{required:true,value:p.full_name,maxLength:200}),
-      field('phone','Телефон',{value:p.phone,maxLength:30}),
-      select('pickupPointId','Пункт выдачи по умолчанию',named(env.points),{as:'number',value:p.default_pickup_point_id})]}
-      button="Сохранить профиль" submit={b=>request('/api/profile','PATCH',b)} after={()=>env.changed('Профиль обновлён')}/>
-    <h3>Изменения профиля</h3><Grid rows={history} columns={[['action_code','Действие'],rowsTime]}/>
+    <ProfileEditor profile={p} env={env}/>
+    {back && <button type="button" className="secondary" onClick={()=>env.go(back.page,back.focus??null)}>
+      {back.page==='exchanges'&&back.focus?'Вернуться к обмену':'Вернуться назад'}
+    </button>}
+    <Disclosure title="Изменения профиля">
+      <Grid rows={history} columns={[[ 'action_code','Действие',v=>profileActions[v]??'Изменены данные аккаунта'],rowsTime]}/>
+    </Disclosure>
   </>}</Result></Panel>;
+}
+
+function ProfileEditor({profile:p,env}) {
+  const [query,setQuery]=useState('');
+  const [selected,setSelected]=useState(p.default_pickup_point_id??'');
+  const search=query.trim().toLocaleLowerCase('ru');
+  const selectedPoint=env.points.find(point=>point.id===Number(selected));
+  const matches=env.points.filter(point=>pickupPointLabel(point).toLocaleLowerCase('ru').includes(search));
+  const points=selectedPoint&&!matches.includes(selectedPoint)?[selectedPoint,...matches]:matches;
+  const unavailable=!!selected && !selectedPoint;
+  return <Form fields={[field('fullName','Имя',{required:true,value:p.full_name,maxLength:200}),
+      field('phone','Телефон',{type:'tel',value:p.phone,maxLength:30})]}
+      button="Сохранить профиль" submit={b=>request('/api/profile','PATCH',
+        env.pickupReady && !unavailable ? {...b,pickupPointId:selected?Number(selected):null} : b)}
+      disabled={!env.pickupReady && String(selected)!==String(p.default_pickup_point_id??'')}
+      after={()=>env.changed('Профиль обновлён')}>
+    <h3>Где вам удобно получать и сдавать вещи</h3>
+    <p className="muted">Пункт изменится только для будущих обменов. Уже согласованные адреса останутся прежними.</p>
+    <div className="point-fields">
+      <label>Поиск пункта по городу или адресу
+        <input type="search" value={query} onChange={e=>setQuery(e.target.value)} placeholder="Название, город или улица"/>
+      </label>
+      <label>Пункт выдачи по умолчанию
+        <select disabled={!env.pickupReady} value={selected} onChange={e=>setSelected(e.target.value)}>
+          <option value="">Не выбран</option>
+          {unavailable && <option value={selected} disabled>{env.pickupReady?'Пункт недоступен':'Загрузка…'}</option>}
+          {points.map(point=><option key={point.id} value={point.id}>{pickupPointLabel(point)}</option>)}
+        </select>
+      </label>
+    </div>
+    {env.pickupReady && search && <p className="muted" role="status">{matches.length?'Найдено пунктов — '+matches.length+'. Выберите подходящий из списка.':'Ничего не найдено. Проверьте город или название улицы.'}</p>}
+    {env.pickupReady && unavailable && <p className="alert">Прежний пункт недоступен. Выберите новый для будущих обменов.</p>}
+    {selectedPoint && <p className="point-address"><strong>{selectedPoint.name}</strong> · {selectedPoint.city}, {selectedPoint.address}</p>}
+  </Form>;
+}
+
+function operationId() {
+  if (crypto.randomUUID) return crypto.randomUUID();
+  const bytes=crypto.getRandomValues(new Uint8Array(16));
+  bytes[6]=(bytes[6]&15)|64;
+  bytes[8]=(bytes[8]&63)|128;
+  return Array.from(bytes,(v,i)=>([4,6,8,10].includes(i)?'-':'')+v.toString(16).padStart(2,'0')).join('');
 }
 
 export function Accounts({env,fund=false}) {
   const [page,setPage]=useState(0);
   const account=useData(`/api/account?fund=${fund}&offset=${page*50}`,env.revision);
-  const [operation,newOperation]=useState(()=>crypto.randomUUID());
+  const [operation,newOperation]=useState(()=>fund?operationId():null);
   return <>
     <Panel title={fund?'Счёт гарантийного фонда':'Баланс баллов'}>
       <Result state={account}>{({account:a,entries})=><>
@@ -97,7 +203,7 @@ export function Accounts({env,fund=false}) {
     {fund && <Disclosure title="Перевести взнос в фонд">
       <Form fields={[number('contributorId','Номер участника',positiveId),number('amount','Сумма в баллах',{...amount,min:0.01})]}
         button="Зачислить взнос" submit={b=>post('/api/account/fund/deposits',{...b,operationId:operation})}
-        after={()=>{newOperation(crypto.randomUUID());env.changed('Взнос зачислен');}} reset/>
+        after={()=>{newOperation(operationId());env.changed('Взнос зачислен');}} reset/>
     </Disclosure>}
   </>;
 }

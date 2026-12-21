@@ -33,6 +33,16 @@ DECLARE
 BEGIN
     PERFORM pg_temp.require((SELECT count(*)=7 FROM items WHERE id BETWEEN 101 AND 107),'контрольные вещи 101–107');
 
+    IF EXISTS (SELECT 1 FROM photos WHERE item_id=1010 AND file_name LIKE 'demo-catalog-%')
+       AND EXISTS (SELECT 1 FROM items WHERE id=1033 AND owner_id=26) THEN
+        PERFORM pg_temp.require(EXISTS(SELECT 1 FROM find_exchange_cycles(1010,20,4)
+            WHERE item_ids=ARRAY[1010,1011,1012,1013]::bigint[]),'точные желания на четыре вещи');
+        PERFORM pg_temp.require(EXISTS(SELECT 1 FROM find_exchange_cycles(1014,20,5)
+            WHERE item_ids=ARRAY[1014,1015,1016,1017,1018]::bigint[]),'категории на пять вещей');
+        PERFORM pg_temp.require(EXISTS(SELECT 1 FROM find_exchange_cycles(1019,20,6)
+            WHERE item_ids=ARRAY[1019,1029,1030,1031,1032,1033]::bigint[]),'шесть вещей со свободным выбором');
+    END IF;
+
     -- UC-01. Оба направления, повторный вызов и два цикла с разным приоритетом.
     SELECT * INTO answer FROM refresh_exchange_candidates(102,20);
     PERFORM pg_temp.require(answer.outgoing_count=2 AND answer.incoming_count=2 AND answer.new_links=4,'по два входящих и исходящих звена');

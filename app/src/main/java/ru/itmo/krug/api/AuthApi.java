@@ -6,6 +6,7 @@ import jakarta.validation.constraints.Email;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
 import java.util.Map;
+import java.util.Objects;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.web.csrf.CsrfToken;
@@ -20,6 +21,7 @@ import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 import ru.itmo.krug.security.CurrentParticipant;
 import ru.itmo.krug.service.AccountRegistrationService;
+import ru.itmo.krug.service.AccountRegistrationService.VerificationDeliveryException;
 
 @RestController
 @RequestMapping("/api/auth")
@@ -48,15 +50,23 @@ class AuthApi {
     @PostMapping("/register")
     @ResponseStatus(HttpStatus.ACCEPTED)
     Map<String,String> register(@Valid @RequestBody Registration body, HttpServletRequest request) {
-        registration.register(body.email(),body.fullName(),body.phone(),body.password(),request.getRemoteAddr());
-        return Map.of("message","Если контакт доступен, отправлено письмо подтверждения");
+        try {
+            registration.register(body.email(),body.fullName(),body.phone(),body.password(),request.getRemoteAddr());
+        } catch (VerificationDeliveryException ignored) {
+            // Return the same response regardless of whether an account exists.
+        }
+        return Map.of("message","Запрос принят. Проверьте почту и папку «Спам». Если письма нет, повторите регистрацию или запросите новое письмо через минуту.");
     }
 
     @PostMapping("/resend")
     @ResponseStatus(HttpStatus.ACCEPTED)
     Map<String,String> resend(@Valid @RequestBody Contact body) {
-        registration.resend(body.email());
-        return Map.of("message","Если подтверждение доступно, отправлено письмо");
+        try {
+            registration.resend(body.email());
+        } catch (VerificationDeliveryException ignored) {
+            // Delivery errors must not reveal that the address belongs to an unverified account.
+        }
+        return Map.of("message","Запрос на повторную отправку принят. Проверьте почту и папку «Спам». Если письма нет, попробуйте ещё раз через минуту.");
     }
 }
 
@@ -72,14 +82,14 @@ class AccountPages {
     String login() { return "login"; }
 
     @GetMapping("/verify")
-    String verification(@RequestParam String token, Model model) {
+    String verification(@RequestParam(required=false) String token, Model model) {
         model.addAttribute("token",token);
         model.addAttribute("valid",registration.isTokenValid(token));
         return "verify";
     }
 
     @PostMapping("/verify")
-    String activate(@RequestParam String token) {
+    String activate(@RequestParam(required=false) String token) {
         return registration.activate(token) == AccountRegistrationService.ActivationResult.ACTIVATED
                 ? "redirect:/login?verified" : "redirect:/login?invalidToken";
     }
@@ -88,21 +98,37 @@ class AccountPages {
     String register() { return "register"; }
 
     @PostMapping("/register")
-    String registerForm(@RequestParam String email, @RequestParam String fullName,
-                        @RequestParam(required=false) String phone, @RequestParam String password,
+    String registerForm(@RequestParam(required=false) String email, @RequestParam(required=false) String fullName,
+                        @RequestParam(required=false) String phone, @RequestParam(required=false) String password,
+                        @RequestParam(required=false) String passwordConfirmation,
                         HttpServletRequest request, Model model) {
         try {
+            if (!Objects.equals(password,passwordConfirmation))
+                throw new IllegalArgumentException("Пароли не совпадают");
             registration.register(email,fullName,phone,password,request.getRemoteAddr());
-            return "redirect:/login?registered";
         } catch (IllegalArgumentException ex) {
             model.addAttribute("error",ex.getMessage());
+            model.addAttribute("email",email);
+            model.addAttribute("fullName",fullName);
+            model.addAttribute("phone",phone);
             return "register";
+        } catch (VerificationDeliveryException ignored) {
+            // The registration transaction has rolled back. Use the same response for every address.
         }
+        return "redirect:/login?registered";
     }
 
     @PostMapping("/register/resend")
-    String resendForm(@RequestParam String email) {
-        registration.resend(email);
+    String resendForm(@RequestParam(required=false) String email, Model model) {
+        try {
+            registration.resend(email);
+        } catch (IllegalArgumentException ex) {
+            model.addAttribute("resendError",ex.getMessage());
+            model.addAttribute("resendEmail",email);
+            return "register";
+        } catch (VerificationDeliveryException ignored) {
+            // Do not distinguish delivery failure from unavailable or recently sent verification.
+        }
         return "redirect:/login?sent";
     }
 }

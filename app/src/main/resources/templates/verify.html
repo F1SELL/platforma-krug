@@ -5,5 +5,5 @@
     <div class="brand"><span class="brand-mark">К</span><span>КРУГ</span></div>
     <p class="eyebrow">Активация аккаунта</p>
     <div th:if="${valid}"><h1>Подтвердите адрес</h1><p>После подтверждения вы сможете войти и пользоваться платформой.</p><form method="post" th:action="@{/verify}"><input type="hidden" name="token" th:value="${token}"><button class="button" type="submit">Подтвердить электронную почту</button></form></div>
-    <div th:unless="${valid}"><h1>Ссылка недействительна</h1><p>Срок действия ссылки истёк или она уже использована. Запросите новое письмо на странице регистрации.</p></div>
+    <div th:unless="${valid}"><h1>Ссылка недействительна</h1><p>Срок действия ссылки истёк, она уже использована или указана неверно.</p><p><a th:href="@{/register(resend='true')}">Запросить новое письмо</a></p><p><a th:href="@{/login}">Перейти ко входу</a></p></div>
 </section></main></body></html>
