@@ -367,10 +367,22 @@ def incident_and_return():
     recipient.post('/api/disputes',{'chainId':chain,'transferId':route['id'],'type':'CLAIM','reason':'Повторный возврат'},409)
     # Advance only the test fixture's appeal clock.
     db(f"UPDATE disputes SET opened_at=now()-interval '26 hours', resolved_at=now()-interval '25 hours' WHERE id={claim}")
+    # Reproduce historical duplicate decisions on this isolated fixture only.
+    duplicates=db(f"""INSERT INTO disputes(chain_id,transfer_id,opened_by,responsible_arbiter_id,dispute_type,
+                                          status,reason,decision_text,outcome,opened_at,resolved_at)
+        SELECT chain_id,transfer_id,opened_by,responsible_arbiter_id,dispute_type,
+               status,reason,decision_text,outcome,opened_at,resolved_at
+        FROM disputes CROSS JOIN generate_series(1,2) WHERE id={claim} RETURNING id""").splitlines()
+    assert len(duplicates)==2
     admin.post(f'/api/disputes/{claim}/settle',expected=204)
+    admin.post(f'/api/disputes/{duplicates[0]}/settle',expected=204)
     returned=operator.request('GET',f"/api/transfers/{route['id']}")['transfer']
     assert returned['return_required'] and not returned['can_pickup'] and returned['code_expires_at'] is None
     recipient.post(f"/api/transfers/{route['id']}/code",expected=409)
+    operator.post(f"/api/transfers/{route['id']}/return",{'note':'Возврат отправителю'},204)
+    admin.post(f'/api/disputes/{duplicates[1]}/settle',expected=204)
+    once=operator.request('GET',f"/api/transfers/{route['id']}")['transfer']
+    assert once['final_outcome']=='RETURNED' and not once['return_required']
     assert not admin.post(f'/api/exchanges/{chain}/cancel',{'reason':'Возврат из-за инцидента'})['completed']
     for t in detail(chain)['transfers']:
         if t['return_required']:

@@ -269,7 +269,11 @@ public class DisputeService {
             throw conflict("Для исполнения решения дождитесь окончания перевозки");
         // A claim after pickup can change the balance, but never undo the physical handover.
         if ("COMPENSATE".equals(outcome) && "COMPLETED".equals(row.get("final_outcome"))) return;
-        if (row.get("final_outcome")!=null || Boolean.TRUE.equals(row.get("return_required"))
+        // Older versions allowed two return decisions for the same item. Both may be
+        // settled, but a completed return must never be requested a second time.
+        boolean returning="RETURN".equals(outcome);
+        if (returning && "RETURNED".equals(row.get("final_outcome"))) return;
+        if (row.get("final_outcome")!=null || (!returning && Boolean.TRUE.equals(row.get("return_required")))
                 || "RECEIVED".equals(row.get("delivery_status"))) throw conflict("По передаче уже принято решение");
         store.change("""
                 UPDATE @krug@.transfers SET return_required=(?='RETURN'),
