@@ -33,6 +33,7 @@ function ItemStatus({item}) {
     if(submitted===null) return <span className="pill attention">Черновик / проверка</span>;
     return submitted ? <span className="pill attention">На модерации</span> : <Status value="DRAFT"/>;
   }
+  if(item.availability_status==='AVAILABLE'&&item.publicly_available===false) return <span className="pill neutral">Недоступна для обмена</span>;
   return <Status value={item.availability_status}/>;
 }
 function ListingCard({item,mine,pending,onOpen}) {
@@ -462,8 +463,7 @@ function Item({id,env:outerEnv,close,pending,preview=false}) {
     setDialogNotice(message??'');
     outerEnv.changed(message);
   }};
-  const [retry,setRetry]=useState(0);
-  const details=useData('/api/items/'+id,env.revision+retry);
+  const details=useData('/api/items/'+id,env.revision);
   const [search,setSearch]=useState(null);
   const [previewId,setPreviewId]=useState(null);
   const dialog=useRef(null);
@@ -477,8 +477,11 @@ function Item({id,env:outerEnv,close,pending,preview=false}) {
       <div className="dialog-toolbar"><span>Карточка вещи</span><button type="button" className="secondary icon-button" aria-label="Закрыть карточку" onClick={close}><X size={21}/></button></div>
       <div className="dialog-content">{dialogNotice && <p className="notice" role="status">{dialogNotice}</p>}<Result state={details}>{({item,photos,wishes,openToOffers})=>{
         const owner=item.owner_id===env.actor.id;
+        const participant=env.has('PARTICIPANT');
+        const ownerParticipant=owner&&participant;
         const draft=item.availability_status==='DRAFT';
         const open=item.availability_status==='AVAILABLE';
+        const publiclyAvailable=item.publicly_available===true;
         const underReview=submittedForReview(item)===true;
         const target={...item,photo_id:photos[0]?.id,visible:true};
         return <>
@@ -488,9 +491,10 @@ function Item({id,env:outerEnv,close,pending,preview=false}) {
           <p className="item-description">{item.description}</p>
           {item.moderation_comment&&item.moderation_comment!=='Черновик'&&<p className={item.moderation_status==='REJECTED'?'alert':'notice'}>Комментарий модератора. {item.moderation_comment}</p>}
           {item.reserved && <p className="notice">Вещь зарезервирована в действующем обмене.</p>}
-          {owner&&!preview&&underReview&&<p className="notice">Карточка отправлена на модерацию. После одобрения она появится в каталоге, и начнётся подбор обмена.</p>}
-          {owner&&!preview&&draft&&!underReview&&<p className="muted">{item.moderation_status==='REJECTED'?'Исправьте карточку и отправьте её повторно.':'Добавьте хотя бы одну фотографию и отправьте карточку на проверку.'}</p>}
-          {owner && !preview && draft && !underReview && <div className="catalog-dialog-action"><Disclosure title="Фотографии и отправка на модерацию">
+          {open&&!item.reserved&&!publiclyAvailable&&<p className="notice">Вещь сейчас не участвует в подборе обменов.</p>}
+          {ownerParticipant&&!preview&&underReview&&<p className="notice">Карточка отправлена на модерацию. После одобрения она появится в каталоге, и начнётся подбор обмена.</p>}
+          {ownerParticipant&&!preview&&draft&&!underReview&&<p className="muted">{item.moderation_status==='REJECTED'?'Исправьте карточку и отправьте её повторно.':'Добавьте хотя бы одну фотографию и отправьте карточку на проверку.'}</p>}
+          {ownerParticipant && !preview && draft && !underReview && <div className="catalog-dialog-action"><Disclosure title="Фотографии и отправка на модерацию">
             <Upload path={`/api/items/${id}/photos`} after={()=>env.changed('Фотография добавлена')}/>
             <Form fields={cardFields([]).filter(f=>f.name!=='categoryId').map(f=>({...f,value:item[{declaredValue:'declared_value'}[f.name]??f.name]}))}
               button="Отправить на модерацию" submit={b=>post(`/api/items/${id}/submit`,b)} after={()=>env.changed('Карточка отправлена')}/>
@@ -501,11 +505,11 @@ function Item({id,env:outerEnv,close,pending,preview=false}) {
               button="Сохранить решение" submit={b=>post(`/api/items/${id}/moderation`,b)}
               after={()=>{close();env.changed('Решение модерации сохранено');}}/>
           </Disclosure>}
-          {owner && !preview && (open||draft) && <div className="catalog-dialog-action"><Disclosure title="Желания для этой вещи">
+          {ownerParticipant && !preview && (open||draft) && <div className="catalog-dialog-action"><Disclosure title="Желания для этой вещи">
             <WishManager id={id} env={env} wishes={wishes} openToOffers={openToOffers} reserved={item.reserved} openItem={setPreviewId}/>
           </Disclosure></div>}
-          {!owner&&!preview&&open&&!item.reserved&&env.has('PARTICIPANT')&&<div className="catalog-dialog-action"><TargetWish item={target} env={env} openItem={setPreviewId}/></div>}
-          {open&&!item.reserved&&!preview&&env.has('ADMIN')&&<Disclosure title="Подбор кругового обмена">
+          {!owner&&!preview&&publiclyAvailable&&participant&&<div className="catalog-dialog-action"><TargetWish item={target} env={env} openItem={setPreviewId}/></div>}
+          {publiclyAvailable&&!preview&&env.has('ADMIN')&&<Disclosure title="Подбор кругового обмена">
             <p className="muted">Система автоматически подбирает обмены для опубликованных вещей с учётом желаний и оценки.</p>
             <Action run={()=>request(`/api/exchanges/cycles/${id}`)} after={setSearch}>Проверить возможные циклы</Action>
             {search && (search.length ? <>
@@ -516,7 +520,7 @@ function Item({id,env:outerEnv,close,pending,preview=false}) {
               after={r=>r.chainId ? env.go('exchanges',r.chainId,'Предложение отправлено участникам') : env.changed('Пока нет доступного цикла')}>Предложить обмен</Action>
           </Disclosure>}
         </>;
-      }}</Result>{details.error&&<button type="button" className="secondary" onClick={()=>setRetry(previous=>previous+1)}>Повторить загрузку</button>}</div>
+      }}</Result></div>
     </dialog>
     {previewId&&<Item key={previewId} id={previewId} env={env} close={()=>setPreviewId(null)} preview/>}
   </>;
@@ -563,10 +567,10 @@ function WishManager({id,env,wishes,openToOffers,reserved,openItem}) {
 function TargetWish({item,env,openItem}) {
   const [mine,setMine]=useState('');
   const [page,setPage]=useState(0);
-  const [retry,setRetry]=useState(0);
-  const offers=useData('/api/items/search?mine=true&offset='+(page*PAGE_SIZE),env.revision+retry);
+  const offers=useData('/api/items/search?mine=true&offset='+(page*PAGE_SIZE),env.revision);
   function createForTarget() {
-    env.go('mine',null,null,{add:true,targetWish:item,targetRequest:`${Date.now()}-${++nextTargetRequest}`});
+    const targetWish={id:item.id,category_id:item.category_id,title:item.title,photo_id:item.photo_id,visible:true};
+    env.go('mine',null,null,{add:true,targetWish,targetRequest:`${Date.now()}-${++nextTargetRequest}`});
   }
   return <Disclosure title="Хочу именно эту вещь">
     <Result state={offers}>{({items:rows,offset,limit,total})=>{
@@ -590,6 +594,5 @@ function TargetWish({item,env,openItem}) {
         }}/>}
       </>;
     }}</Result>
-    {offers.error&&<button type="button" className="secondary" onClick={()=>setRetry(previous=>previous+1)}>Повторить загрузку</button>}
   </Disclosure>;
 }

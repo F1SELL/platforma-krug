@@ -23,7 +23,9 @@ public class CatalogService {
     private static final String SEARCH_VECTOR="to_tsvector('pg_catalog.russian'::regconfig, coalesce(i.title,'') || ' ' || coalesce(i.description,''))";
     private static final String PUBLIC_ITEM="""
             i.availability_status='AVAILABLE' AND i.moderation_status='APPROVED'
-            AND EXISTS(SELECT 1 FROM @krug@.participants owner WHERE owner.id=i.owner_id AND owner.status='ACTIVE' AND owner.email_verified)
+            AND EXISTS(SELECT 1 FROM @krug@.participants owner
+                JOIN @krug@.participant_roles pr ON pr.participant_id=owner.id JOIN @krug@.roles r ON r.id=pr.role_id
+                WHERE owner.id=i.owner_id AND owner.status='ACTIVE' AND owner.email_verified AND r.code='PARTICIPANT')
             AND EXISTS(SELECT 1 FROM @krug@.categories cat WHERE cat.id=i.category_id AND cat.is_active)
             AND NOT EXISTS(SELECT 1 FROM @krug@.item_reservations ir WHERE ir.item_id=i.id)
             """;
@@ -104,6 +106,7 @@ public class CatalogService {
                     (i.moderation_status='PENDING' AND i.availability_status='DRAFT'
                      AND i.updated_at IS NOT NULL AND i.moderation_comment IS NULL) AS submitted_for_review,
                     EXISTS(SELECT 1 FROM @krug@.item_reservations ir WHERE ir.item_id=i.id) AS reserved,
+                    ({public}) AS publicly_available,
                     ts_rank({vector}, search_query.ts) + CASE WHEN search_query.text<>'' AND
                        position(search_query.text in lower(i.title))>0 THEN 2 ELSE 0 END AS relevance
                     FROM @krug@.items i JOIN @krug@.categories c ON c.id=i.category_id CROSS JOIN search_query
@@ -153,9 +156,10 @@ public class CatalogService {
                      ELSE i.moderation_comment END AS moderation_comment,
                 (i.moderation_status='PENDING' AND i.availability_status='DRAFT'
                  AND i.updated_at IS NOT NULL AND i.moderation_comment IS NULL) AS submitted_for_review,
-                EXISTS(SELECT 1 FROM @krug@.item_reservations ir WHERE ir.item_id=i.id) AS reserved
+                EXISTS(SELECT 1 FROM @krug@.item_reservations ir WHERE ir.item_id=i.id) AS reserved,
+                ({public}) AS publicly_available
                 FROM @krug@.items i WHERE i.id=? AND
-                """+READABLE_ITEM,item,actor.id(),actor.has("ADMIN"),actor.has("OPERATOR"),actor.id(),actor.has("ARBITER"),actor.id())
+                """.replace("{public}",PUBLIC_ITEM)+READABLE_ITEM,item,actor.id(),actor.has("ADMIN"),actor.has("OPERATOR"),actor.id(),actor.has("ARBITER"),actor.id())
                 .orElseThrow(()->store.exists("SELECT EXISTS(SELECT 1 FROM @krug@.items WHERE id=?)",item)?forbidden():missing());
     }
 

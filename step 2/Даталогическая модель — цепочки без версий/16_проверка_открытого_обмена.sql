@@ -8,6 +8,14 @@ VALUES (-16001, 'Регрессионный пункт', 'Тестовый ад�
 INSERT INTO participants (id, email, password_hash, full_name, email_verified, status, default_pickup_point_id)
 SELECT -16000-g, 'exchange-regression-'||g||'@example.test', 'fixture', 'Участник '||g, true, 'ACTIVE', -16001
 FROM generate_series(1,9) g;
+-- В пустой схеме справочник ролей ещё не заполнен; в ранее заполненной
+-- схеме используем существующий ID роли, не полагаясь на номер 1.
+INSERT INTO roles (id,code,name)
+SELECT -16001,'PARTICIPANT','Участник'
+WHERE NOT EXISTS (SELECT 1 FROM roles WHERE code='PARTICIPANT');
+INSERT INTO participant_roles (participant_id,role_id)
+SELECT p.id,r.id FROM participants p CROSS JOIN roles r
+WHERE p.id BETWEEN -16009 AND -16001 AND r.code='PARTICIPANT';
 INSERT INTO categories (id, name)
 SELECT -16000-g, 'Регрессионная категория '||g FROM generate_series(1,9) g;
 INSERT INTO items (id, owner_id, category_id, title, condition, declared_value, moderation_status, availability_status)
@@ -54,6 +62,9 @@ DECLARE
     first_offer bigint;
     alternative bigint;
     new_offer bigint;
+    invalid_offer bigint;
+    draft_wish bigint;
+    unavailable_reason text;
     answer record;
     cycle record;
 BEGIN
@@ -75,6 +86,83 @@ BEGIN
        OR EXISTS (SELECT 1 FROM possible_links WHERE wish_id IN (-16102,-16111)) THEN
         RAISE EXCEPTION 'Refresh materialized free pairs';
     END IF;
+
+    -- Свободный B исключается при отзыве роли или отключении его категории.
+    -- Проверяем входящие и исходящие звенья, обычную публикацию и прямой UPDATE
+    -- полностью собранной цепочки. Подтранзакция откатит тестовые изменения.
+    FOREACH unavailable_reason IN ARRAY ARRAY['role','category'] LOOP
+        BEGIN
+            IF unavailable_reason = 'role' THEN
+                DELETE FROM participant_roles pr USING roles r
+                WHERE pr.role_id=r.id AND r.code='PARTICIPANT' AND pr.participant_id=-16002;
+            ELSE
+                UPDATE categories SET is_active=false WHERE id=-16002;
+            END IF;
+            IF EXISTS (SELECT 1 FROM krug_live_exchange_edges(20,-16002))
+               OR EXISTS (SELECT 1 FROM krug_live_exchange_edges(20,-16001)
+                          WHERE offered_item_id=-16002 OR desired_item_id=-16002)
+               OR EXISTS (SELECT 1 FROM find_exchange_cycles(-16001,20,6))
+               OR propose_exchange(-16002,20,6) IS NOT NULL
+               OR propose_exchange(-16001,20,6) IS NOT NULL THEN
+                RAISE EXCEPTION USING ERRCODE='XX000', MESSAGE='An unavailable endpoint was eligible: '||unavailable_reason;
+            END IF;
+            -- В случае категории публикуем два свободных звена, чтобы
+            -- прежняя проверка явной категории никак не могла скрыть дефект.
+            draft_wish := -16101;
+            IF unavailable_reason = 'category' THEN
+                UPDATE wishes SET status='CANCELLED' WHERE id=-16101;
+                draft_wish := -16111;
+            END IF;
+            INSERT INTO exchange_chains(value_tolerance,confirmation_deadline)
+            VALUES (20,now()+interval '1 day') RETURNING id INTO invalid_offer;
+            INSERT INTO possible_links(wish_id,desired_item_id)
+            VALUES (draft_wish,-16002),(-16102,-16001) ON CONFLICT (wish_id,desired_item_id) DO NOTHING;
+            INSERT INTO chain_links(chain_id,possible_link_id,offered_value,desired_value)
+            SELECT invalid_offer,pl.id,o.exchange_value,d.exchange_value
+            FROM possible_links pl JOIN wishes w ON w.id=pl.wish_id
+            JOIN items o ON o.id=w.item_id JOIN items d ON d.id=pl.desired_item_id
+            WHERE (pl.wish_id,pl.desired_item_id) IN ((draft_wish,-16002),(-16102,-16001));
+            INSERT INTO chain_participants(chain_id,participant_id,hold_status)
+            VALUES (invalid_offer,-16001,'NOT_REQUIRED'),(invalid_offer,-16002,'NOT_REQUIRED');
+            INSERT INTO item_reservations(item_id,chain_id,possible_link_id)
+            SELECT e.desired_item_id,invalid_offer,e.possible_link_id
+            FROM v_chain_links e WHERE e.chain_id=invalid_offer;
+            IF (SELECT count(*) FROM chain_links WHERE chain_id=invalid_offer) <> 2
+               OR (SELECT count(*) FROM chain_participants WHERE chain_id=invalid_offer AND decision_status='PENDING') <> 2
+               OR (SELECT count(*) FROM item_reservations WHERE chain_id=invalid_offer) <> 2 THEN
+                RAISE EXCEPTION USING ERRCODE='XX000', MESSAGE='Invalid publication fixture was not fully reserved';
+            END IF;
+            UPDATE exchange_chains SET status='AWAITING_CONFIRMATION' WHERE id=invalid_offer;
+            RAISE EXCEPTION USING ERRCODE='XX000', MESSAGE='Direct publication accepted unavailable endpoint: '||unavailable_reason;
+        EXCEPTION WHEN raise_exception THEN
+            IF SQLERRM <> 'Одна из вещей или условий желания изменилась после подбора' THEN RAISE; END IF;
+        END;
+    END LOOP;
+    IF EXISTS (SELECT 1 FROM item_reservations WHERE item_id BETWEEN -16009 AND -16001) THEN
+        RAISE EXCEPTION 'Invalid endpoint tests left reservations';
+    END IF;
+
+    -- Аналогично свободное желание B не может получить вещь C, чей
+    -- владелец потерял роль участника, даже если его категория активна.
+    DELETE FROM participant_roles pr USING roles r
+    WHERE pr.role_id=r.id AND r.code='PARTICIPANT' AND pr.participant_id=-16003;
+    IF EXISTS (SELECT 1 FROM krug_live_exchange_edges(20,-16003))
+       OR EXISTS (SELECT 1 FROM krug_live_exchange_edges(20,-16002) WHERE desired_item_id=-16003)
+       OR propose_exchange(-16003,20,6) IS NOT NULL THEN
+        RAISE EXCEPTION 'Open wish included an item whose owner lost the participant role';
+    END IF;
+    INSERT INTO participant_roles(participant_id,role_id)
+    SELECT -16003,r.id FROM roles r WHERE r.code='PARTICIPANT';
+
+    -- Теперь отключена категория C, на которую претендует свободный B:
+    -- несовпадение категорий свободного выбора не отменяет запрет публикации C.
+    UPDATE categories SET is_active=false WHERE id=-16003;
+    IF EXISTS (SELECT 1 FROM krug_live_exchange_edges(20,-16003))
+       OR EXISTS (SELECT 1 FROM krug_live_exchange_edges(20,-16002) WHERE desired_item_id=-16003)
+       OR propose_exchange(-16003,20,6) IS NOT NULL THEN
+        RAISE EXCEPTION 'Open wish included an item in an inactive category';
+    END IF;
+    UPDATE categories SET is_active=true WHERE id=-16003;
 
     -- Явное замыкающее желание выигрывает даже у более раннего свободного.
     SELECT * INTO cycle FROM find_exchange_cycles(-16001,20,6) LIMIT 1;

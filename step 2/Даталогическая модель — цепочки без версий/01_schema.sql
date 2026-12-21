@@ -531,20 +531,46 @@ BEGIN
         IF visited_count <> member_count THEN
             RAISE EXCEPTION 'Предложение должно содержать один цикл';
         END IF;
+        -- При прямой публикации редактор ролей и категорий также должен
+        -- завершить изменение до проверки либо дождаться окончания транзакции.
+        PERFORM i.id FROM items i WHERE i.id IN (
+            SELECT e.offered_item_id FROM v_chain_links e WHERE e.chain_id = NEW.id
+        ) ORDER BY i.id FOR SHARE;
+        PERFORM p.id FROM participants p WHERE p.id IN (
+            SELECT e.offered_owner_id FROM v_chain_links e WHERE e.chain_id = NEW.id
+        ) ORDER BY p.id FOR SHARE;
+        PERFORM pr.participant_id FROM participant_roles pr JOIN roles r ON r.id = pr.role_id
+        WHERE r.code = 'PARTICIPANT' AND pr.participant_id IN (
+            SELECT e.offered_owner_id FROM v_chain_links e WHERE e.chain_id = NEW.id
+        ) ORDER BY pr.participant_id FOR SHARE OF pr, r;
+        PERFORM c.id FROM categories c WHERE c.id IN (
+            SELECT i.category_id FROM v_chain_links e JOIN items i ON i.id = e.offered_item_id
+            WHERE e.chain_id = NEW.id
+        ) ORDER BY c.id FOR SHARE;
         IF EXISTS (
             SELECT 1
             FROM v_chain_links e
             JOIN wishes w ON w.id = e.wish_id
             JOIN items a ON a.id = e.offered_item_id
             JOIN items b ON b.id = e.desired_item_id
-            LEFT JOIN categories category ON category.id = w.category_id
+            JOIN categories offered_category ON offered_category.id = a.category_id
+            JOIN categories desired_category ON desired_category.id = b.category_id
             JOIN participants dp ON dp.id = b.owner_id
             LEFT JOIN pickup_points point ON point.id = dp.default_pickup_point_id AND point.status = 'ACTIVE'
             WHERE e.chain_id = NEW.id AND (
                 w.status <> 'ACTIVE'
                 OR a.availability_status <> 'AVAILABLE' OR b.availability_status <> 'AVAILABLE'
                 OR a.moderation_status <> 'APPROVED' OR b.moderation_status <> 'APPROVED'
-                OR (w.category_id IS NOT NULL AND (w.category_id <> b.category_id OR NOT category.is_active))
+                OR NOT offered_category.is_active OR NOT desired_category.is_active
+                OR NOT EXISTS (
+                    SELECT 1 FROM participant_roles pr JOIN roles r ON r.id = pr.role_id AND r.code = 'PARTICIPANT'
+                    WHERE pr.participant_id = a.owner_id
+                )
+                OR NOT EXISTS (
+                    SELECT 1 FROM participant_roles pr JOIN roles r ON r.id = pr.role_id AND r.code = 'PARTICIPANT'
+                    WHERE pr.participant_id = b.owner_id
+                )
+                OR (w.category_id IS NOT NULL AND w.category_id <> b.category_id)
                 OR (w.category_id IS NULL AND EXISTS (
                     SELECT 1 FROM wishes explicit_wish
                     WHERE explicit_wish.item_id = a.id AND explicit_wish.status = 'ACTIVE' AND explicit_wish.category_id IS NOT NULL

@@ -57,10 +57,13 @@ public class DisputeService {
                     d.resolved_at+interval '24 hours'>clock_timestamp() AS within_deadline,
                     d.opened_at+interval '3 days'>clock_timestamp() AS voting_open,
                     child.id AS appeal_id,child.status AS appeal_status,child.outcome AS appeal_outcome,
+                    t.delivery_status='IN_TRANSIT' AND d.outcome IN ('RETURN','COMPENSATE')
+                        AND child.outcome IS DISTINCT FROM 'REVERSE' AS await_arrival,
                     parent.decision_text AS original_decision,parent.outcome AS original_outcome,
                     parent.responsible_arbiter_id IS DISTINCT FROM ? AS independent,
                     EXISTS(SELECT 1 FROM @krug@.audit_log WHERE entity_type='disputes' AND entity_id=d.id
                            AND action_code='DISPUTE_SETTLED') AS settled,
+                    (t.id IS NULL OR t.final_outcome='COMPLETED' OR (t.final_outcome IS NULL AND NOT t.return_required)) AS compensation_possible,
                     (t.final_outcome IS NULL AND NOT t.return_required AND
                         EXISTS(SELECT 1 FROM @krug@.link_intake_records l WHERE l.transfer_id=t.id AND l.outcome='ACCEPTED')) AS return_possible
                 FROM @krug@.disputes d
@@ -78,14 +81,15 @@ public class DisputeService {
         dispute.put("can_view_appeal",actor.has("ADMIN") || actor.has("OPERATOR") || member);
         dispute.put("can_view_evidence",!preview || party);
         dispute.put("can_appeal",decided && actor.has("PARTICIPANT") && member && window && noAppeal && !settled);
-        dispute.put("can_settle",decided && actor.has("ADMIN") && !settled && (noAppeal ? !window :
+        dispute.put("can_settle",decided && actor.has("ADMIN") && !settled && !Boolean.TRUE.equals(facts.get("await_arrival"))
+                && (noAppeal ? !window :
                 List.of("RESOLVED","CANCELLED").contains(facts.get("appeal_status"))));
         dispute.put("can_take",open && !appeal && actor.has("ARBITER") && !member && !owner && dispute.get("responsible_arbiter_id")==null);
         dispute.put("can_vote",appeal && open && actor.has("ARBITER") && !member && Boolean.TRUE.equals(facts.get("independent"))
                 && Boolean.TRUE.equals(facts.get("voting_open")) && votes.stream().noneMatch(v -> num(v,"arbiter_id")==actor.id()));
         dispute.put("can_view_chain",actor.has("ADMIN") || actor.has("OPERATOR") || member ||
                 (actor.has("ARBITER") && (assigned || (appeal && open))));
-        dispute.put("can_compensate",open && !appeal && assigned &&
+        dispute.put("can_compensate",open && !appeal && assigned && Boolean.TRUE.equals(facts.get("compensation_possible")) &&
                 exchanges.member((int)num(dispute,"opened_by"),num(dispute,"chain_id")));
         var arbiters=open && !appeal && actor.has("ADMIN") ? store.rows("""
                 SELECT p.id,p.full_name FROM @krug@.participants p JOIN @krug@.participant_roles pr ON pr.participant_id=p.id
@@ -114,9 +118,10 @@ public class DisputeService {
                 coalesce(claim_deadline, completed_at+interval '24 hours') < now())
                 """,chain)) throw conflict("Срок подачи претензии истёк");
         if (store.exists("""
-                SELECT EXISTS(SELECT 1 FROM @krug@.disputes WHERE chain_id=? AND
-                transfer_id IS NOT DISTINCT FROM ? AND status IN ('OPEN','IN_REVIEW') AND dispute_type<>'APPEAL')
-                """,chain,transfer)) throw conflict("По этой передаче уже рассматривают претензию");
+                SELECT EXISTS(SELECT 1 FROM @krug@.disputes d WHERE d.chain_id=?
+                AND d.transfer_id IS NOT DISTINCT FROM ? AND %s)
+                """.formatted(BLOCKING_DISPUTE),chain,transfer))
+            throw conflict("По этому обращению ещё нет окончательного решения");
         Long id=store.id("""
                 INSERT INTO @krug@.disputes(chain_id,transfer_id,opened_by,dispute_type,status,reason,description)
                 VALUES (?,?,?,?,'OPEN',?,?) RETURNING id
@@ -155,6 +160,10 @@ public class DisputeService {
                 SELECT EXISTS(SELECT 1 FROM @krug@.transfers t WHERE t.id=? AND t.final_outcome IS NULL AND NOT t.return_required
                     AND EXISTS(SELECT 1 FROM @krug@.link_intake_records l WHERE l.transfer_id=t.id AND l.outcome='ACCEPTED'))
                 """,dispute.get("transfer_id")))) throw conflict("Вернуть можно только принятую и ещё не выданную вещь");
+        if (outcome==Outcome.COMPENSATE && dispute.get("transfer_id")!=null && store.exists("""
+                SELECT EXISTS(SELECT 1 FROM @krug@.transfers WHERE id=? AND
+                    (return_required OR final_outcome IN ('COMPENSATED','RETURNED','CANCELLED')))
+                """,dispute.get("transfer_id"))) throw conflict("По передаче уже принято решение");
         if (outcome==Outcome.COMPENSATE && (compensation==null || compensation.signum()<=0))
             throw new IllegalArgumentException("Укажите сумму компенсации");
         if (outcome==Outcome.COMPENSATE && !exchanges.member((int)num(dispute,"opened_by"),num(dispute,"chain_id")))
@@ -233,25 +242,15 @@ public class DisputeService {
         String outcome=String.valueOf(dispute.get("outcome"));
         String appealOutcome=appeal==null?"UPHOLD":String.valueOf(appeal.get("outcome"));
         if ("REVERSE".equals(appealOutcome)) outcome="DISMISS";
+        Object transfer=dispute.get("transfer_id");
+        if (transfer!=null && ("RETURN".equals(outcome)||"COMPENSATE".equals(outcome)))
+            settleTransfer(num(dispute,"transfer_id"),outcome);
         if ("COMPENSATE".equals(outcome)) {
             BigDecimal sum=(BigDecimal)dispute.get("compensation_amount");
             if ("PARTIAL".equals(appealOutcome)) sum=sum.divide(BigDecimal.valueOf(2),2,java.math.RoundingMode.HALF_UP);
             if (sum.signum()>0) accounts.transfer(accounts.fundAccount(),
                     accounts.participantAccount((int)num(dispute,"opened_by")),num(dispute,"chain_id"),sum,
                     UUID.nameUUIDFromBytes(("krug:dispute:"+id).getBytes(StandardCharsets.UTF_8)), "Компенсация по спору "+id);
-        }
-        Object transfer=dispute.get("transfer_id");
-        if (transfer!=null && ("RETURN".equals(outcome)||"COMPENSATE".equals(outcome))) {
-            int changed=store.change("""
-                    UPDATE @krug@.transfers SET return_required=(?='RETURN'),
-                        final_outcome=CASE WHEN ?='COMPENSATE' THEN 'COMPENSATED' ELSE NULL END,
-                        shipment_id=CASE WHEN delivery_status='NOT_STARTED' THEN NULL ELSE shipment_id END,
-                        delivery_status='FAILED',delivery_code_hash=NULL,code_expires_at=NULL
-                    WHERE id=? AND final_outcome IS NULL AND NOT return_required AND delivery_status NOT IN ('IN_TRANSIT','RECEIVED')
-                    """,outcome,outcome,transfer);
-            if (changed==0 && !("COMPENSATE".equals(outcome) && store.exists(
-                    "SELECT EXISTS(SELECT 1 FROM @krug@.transfers WHERE id=? AND final_outcome IS NOT NULL)",transfer)))
-                throw conflict("Дождитесь окончания перевозки или проверьте итог передачи");
         }
         if (transfer!=null && "CONTINUE".equals(outcome)) {
             store.change("""
@@ -261,6 +260,23 @@ public class DisputeService {
                     """,transfer);
         }
         store.audit(actor.id(),"DISPUTE_SETTLED","disputes",id,outcome);
+    }
+
+    private void settleTransfer(long id,String outcome) {
+        var row=store.row("SELECT delivery_status,final_outcome,return_required FROM @krug@.transfers WHERE id=? FOR UPDATE",id)
+                .orElseThrow(ExchangeService::missing);
+        if ("IN_TRANSIT".equals(row.get("delivery_status")))
+            throw conflict("Для исполнения решения дождитесь окончания перевозки");
+        // A claim after pickup can change the balance, but never undo the physical handover.
+        if ("COMPENSATE".equals(outcome) && "COMPLETED".equals(row.get("final_outcome"))) return;
+        if (row.get("final_outcome")!=null || Boolean.TRUE.equals(row.get("return_required"))
+                || "RECEIVED".equals(row.get("delivery_status"))) throw conflict("По передаче уже принято решение");
+        store.change("""
+                UPDATE @krug@.transfers SET return_required=(?='RETURN'),
+                    final_outcome=CASE WHEN ?='COMPENSATE' THEN 'COMPENSATED' ELSE NULL END,
+                    shipment_id=CASE WHEN delivery_status='NOT_STARTED' THEN NULL ELSE shipment_id END,
+                    delivery_status='FAILED',delivery_code_hash=NULL,code_expires_at=NULL WHERE id=?
+                """,outcome,outcome,id);
     }
 
     Map<String,Object> find(long id) { return store.row("SELECT * FROM @krug@.disputes WHERE id=?",id).orElseThrow(ExchangeService::missing); }

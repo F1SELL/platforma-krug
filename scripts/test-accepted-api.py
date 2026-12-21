@@ -314,6 +314,7 @@ def main():
     closed=lead.request("GET",f"/api/transfers/{first}")["transfer"]
     assert datetime.fromisoformat(closed["claim_deadline"].replace("Z","+00:00"))==completed_at+timedelta(hours=24)
     archived=lead.request("GET",f"/api/items/{item_ids[1]}")
+    assert not archived["item"]["publicly_available"]
     photo=archived["photos"][0]["id"]
     assert lead.request("GET",f"/api/photos/{photo}")==PNG
     outsider=Browser(3)
@@ -347,6 +348,12 @@ def main():
     admin.post(f"/api/disputes/{claim}/settle",expected=204)
     assert lead.request("GET","/api/account")["account"]["balance"]==old_balance+10
     assert admin.post("/api/admin/reconciliation")["ok"]
+    assert admin.request("GET",f"/api/disputes/{claim}")["dispute"]["settled"]
+    rejected=lead.post("/api/disputes",{"chainId":chain,"transferId":first,"type":"CLAIM","reason":"Проверка отклонения"},201)["id"]
+    arbiter.post(f"/api/disputes/{rejected}/assign",expected=204)
+    arbiter.post(f"/api/disputes/{rejected}/resolve",{"outcome":"DISMISS","explanation":"Нет оснований"},204)
+    decision=lead.request("GET",f"/api/disputes/{rejected}")["dispute"]
+    assert decision["status"]=="REJECTED" and decision["can_appeal"]
     admin.request("PUT","/api/admin/participants/10/roles/ADMIN",{"assigned":False},409)
     lead.request("GET","/api/admin/audit",expected=403)
     assert isinstance(admin.post("/api/exchanges/expire?limit=1"),list)

@@ -64,12 +64,15 @@ RETURNS TABLE (
     JOIN items desired ON desired.id = c.desired_id
     JOIN participants op ON op.id = offered.owner_id AND op.status = 'ACTIVE' AND op.email_verified
     JOIN participants dp ON dp.id = desired.owner_id AND dp.status = 'ACTIVE' AND dp.email_verified
-    LEFT JOIN categories category ON category.id = w.category_id
+    JOIN roles participant_role ON participant_role.code = 'PARTICIPANT'
+    JOIN participant_roles opr ON opr.participant_id = op.id AND opr.role_id = participant_role.id
+    JOIN participant_roles dpr ON dpr.participant_id = dp.id AND dpr.role_id = participant_role.id
+    JOIN categories offered_category ON offered_category.id = offered.category_id AND offered_category.is_active
+    JOIN categories desired_category ON desired_category.id = desired.category_id AND desired_category.is_active
     LEFT JOIN pickup_points point ON point.id = dp.default_pickup_point_id AND point.status = 'ACTIVE'
     WHERE offered.id <> desired.id AND offered.owner_id <> desired.owner_id
       AND offered.moderation_status = 'APPROVED' AND desired.moderation_status = 'APPROVED'
       AND offered.availability_status = 'AVAILABLE' AND desired.availability_status = 'AVAILABLE'
-      AND (w.category_id IS NULL OR category.is_active)
       AND (w.category_id IS NOT NULL OR NOT EXISTS (
           SELECT 1 FROM wishes explicit_wish
           WHERE explicit_wish.item_id = offered.id AND explicit_wish.status = 'ACTIVE' AND explicit_wish.category_id IS NOT NULL
@@ -228,6 +231,10 @@ BEGIN
             SELECT coalesce(array_agg(offered.id),ARRAY[]::bigint[])
             INTO frontier
             FROM items offered
+            JOIN categories category ON category.id = offered.category_id AND category.is_active
+            JOIN participants owner ON owner.id = offered.owner_id AND owner.status = 'ACTIVE' AND owner.email_verified
+            JOIN roles participant_role ON participant_role.code = 'PARTICIPANT'
+            JOIN participant_roles membership ON membership.participant_id = owner.id AND membership.role_id = participant_role.id
             WHERE offered.id <> ALL(reached)
               AND offered.moderation_status = 'APPROVED' AND offered.availability_status = 'AVAILABLE'
               AND offered.exchange_value BETWEEN closing.value - p_tolerance * hops
@@ -425,12 +432,16 @@ BEGIN
     PERFORM p.id FROM participants p
     WHERE p.id IN (SELECT i.owner_id FROM items i WHERE i.id = ANY(selected.item_ids))
     ORDER BY p.id FOR SHARE;
+    PERFORM pr.participant_id FROM participant_roles pr JOIN roles r ON r.id = pr.role_id
+    WHERE r.code = 'PARTICIPANT'
+      AND pr.participant_id IN (SELECT i.owner_id FROM items i WHERE i.id = ANY(selected.item_ids))
+    ORDER BY pr.participant_id FOR SHARE OF pr, r;
     PERFORM point.id FROM pickup_points point
     WHERE point.id IN (SELECT p.default_pickup_point_id FROM participants p
                        JOIN items i ON i.owner_id = p.id WHERE i.id = ANY(selected.item_ids))
     ORDER BY point.id FOR SHARE;
     PERFORM c.id FROM categories c
-    WHERE c.id IN (SELECT w.category_id FROM wishes w WHERE w.id = ANY(selected.wish_ids))
+    WHERE c.id IN (SELECT i.category_id FROM items i WHERE i.id = ANY(selected.item_ids))
     ORDER BY c.id FOR SHARE;
     SELECT count(*) INTO available_edges
     FROM generate_subscripts(selected.item_ids, 1) AS edge(pos)

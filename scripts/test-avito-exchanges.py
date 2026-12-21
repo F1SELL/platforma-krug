@@ -363,6 +363,8 @@ def incident_and_return():
     admin.post(f'/api/exchanges/{chain}/cancel',{'reason':'Открытая претензия'},409)
     admin.post(f'/api/disputes/{claim}/assign',{'arbiterId':9},204)
     arbiter.post(f'/api/disputes/{claim}/resolve',{'outcome':'RETURN','explanation':'Вернуть вещи владельцам'},204)
+    # A pending return must block a second decision on the same transfer.
+    recipient.post('/api/disputes',{'chainId':chain,'transferId':route['id'],'type':'CLAIM','reason':'Повторный возврат'},409)
     # Advance only the test fixture's appeal clock.
     db(f"UPDATE disputes SET opened_at=now()-interval '26 hours', resolved_at=now()-interval '25 hours' WHERE id={claim}")
     admin.post(f'/api/disputes/{claim}/settle',expected=204)

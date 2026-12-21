@@ -138,12 +138,11 @@ public class LogisticsService {
         Set<Long> chains=new TreeSet<>();
         for (Long id:ids) chains.add(num(find(id),"chain_id"));
         for (long chain:chains) requireDispatch(chain);
-        long shipment=num(store.row("""
+        requireActiveRoute(origin,destination);
+        long shipment=store.id("""
                 INSERT INTO @krug@.shipments(from_pickup_point_id,to_pickup_point_id,status,planned_at)
-                SELECT p.id,q.id,'PLANNED',?
-                FROM @krug@.pickup_points p CROSS JOIN @krug@.pickup_points q
-                WHERE p.id=? AND q.id=? AND p.status='ACTIVE' AND q.status='ACTIVE' RETURNING id
-                """,date,origin,destination).orElseThrow(()->conflict("Один из пунктов недоступен. Выберите другой маршрут")),"id");
+                VALUES (?,?,'PLANNED',?) RETURNING id
+                """,origin,destination,date);
         for (long id:ids) {
             int changed=store.change("""
                     UPDATE @krug@.transfers t SET shipment_id=? WHERE t.id=? AND t.shipment_id IS NULL
@@ -153,6 +152,11 @@ public class LogisticsService {
         }
         store.audit(actor.id(),"SHIPMENT_PLANNED","shipments",shipment,null);
         return shipment;
+    }
+
+    private void requireActiveRoute(long origin,long destination) {
+        if (store.rows("SELECT id FROM @krug@.pickup_points WHERE id IN (?,?) AND status='ACTIVE' ORDER BY id FOR SHARE",
+                origin,destination).size()!=2) throw conflict("Один из пунктов недоступен. Выберите другой маршрут");
     }
 
     private void requireDispatch(long chain) {
@@ -179,6 +183,7 @@ public class LogisticsService {
         if (next==ShipmentStatus.IN_TRANSIT) {
             for (var row:store.rows("SELECT DISTINCT chain_id FROM @krug@.transfers WHERE shipment_id=? ORDER BY chain_id",shipment))
                 requireDispatch(num(row,"chain_id"));
+            requireActiveRoute(num(route,"from_pickup_point_id"),num(route,"to_pickup_point_id"));
             if (!store.exists("""
                     SELECT count(*)>0 AND bool_and(%s) FROM @krug@.transfers t WHERE t.shipment_id=?
                     """.formatted(DISPATCHABLE),shipment))

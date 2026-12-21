@@ -89,6 +89,7 @@ function DisputeDetail({id,env}) {
           <> <button className="text-button" onClick={()=>env.go('disputes',d.appeal_id)}>Открыть апелляцию</button></>}
       </p>}
       {!appeal && !d.appeal_id && d.within_deadline && <p>Апелляцию можно подать до {date(d.appeal_deadline)}.</p>}
+      {d.await_arrival && !d.settled && <p className="muted">Исполнить решение можно после окончания перевозки.</p>}
       {d.settled && <p className="notice">Решение исполнено</p>}
       {d.can_view_evidence ? <Photos files={photos}/> : <p className="muted">Фотографии станут доступны после назначения.</p>}
       {open && (owner||assigned||env.has('ADMIN')) && <Upload path={`/api/disputes/${id}/photos`} after={()=>env.changed('Доказательство добавлено')}/>}

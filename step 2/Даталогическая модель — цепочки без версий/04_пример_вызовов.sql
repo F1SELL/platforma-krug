@@ -11,6 +11,13 @@ VALUES (1,'anya@example.test','fixture','Аня',true,'ACTIVE',21),
        (2,'boris@example.test','fixture','Борис',true,'ACTIVE',21),
        (3,'vera@example.test','fixture','Вера',true,'ACTIVE',21);
 
+INSERT INTO roles (code,name)
+SELECT 'PARTICIPANT','Участник'
+WHERE NOT EXISTS (SELECT 1 FROM roles WHERE code='PARTICIPANT');
+INSERT INTO participant_roles (participant_id,role_id)
+SELECT p.id,r.id FROM participants p CROSS JOIN roles r
+WHERE p.id BETWEEN 1 AND 3 AND r.code='PARTICIPANT';
+
 INSERT INTO categories (id,name) VALUES (11,'Верхняя одежда'),(12,'Наушники');
 INSERT INTO items (id,owner_id,category_id,title,condition,declared_value,moderation_status,availability_status)
 VALUES (101,1,11,'Куртка','GOOD',100,'APPROVED','AVAILABLE'),

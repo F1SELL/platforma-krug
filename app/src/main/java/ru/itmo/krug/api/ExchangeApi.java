@@ -48,7 +48,8 @@ class ExchangeApi {
     record Cancellation(@jakarta.validation.constraints.NotBlank @jakarta.validation.constraints.Size(max=1000) String reason) {}
 
     @GetMapping
-    @Operation(summary="Цепочки по разделам. pending — только ожидающие моего ответа")
+    @Operation(summary="Цепочки по разделам",
+               description="pending — предложения, по которым нужен ответ. claimable — подтверждённые обмены в пределах срока подачи претензии, без отменяемых.")
     List<Map<String,Object>> list(Authentication a, @RequestParam(defaultValue="0") @Min(0) int offset,
                                   @RequestParam(defaultValue="all")
                                   @jakarta.validation.constraints.Pattern(regexp="all|pending|new|active|history|claimable") String section) {

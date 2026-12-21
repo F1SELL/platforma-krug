@@ -141,6 +141,7 @@ export function Form({fields,button,submit,children,after,reset=false,className=
   const [error,setError] = useState('');
   async function send(event) {
     event.preventDefault();
+    if (busy || disabled) return;
     const form=event.currentTarget;
     setBusy(true);
     setError('');
