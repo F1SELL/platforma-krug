@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="ru" xmlns:th="http://www.thymeleaf.org">
+<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Регистрация — КРУГ</title><link rel="stylesheet" th:href="@{/css/access.css}"></head>
+<body><main class="page-shell narrow login-shell"><section class="panel login-card">
+    <div class="brand"><span class="brand-mark">К</span><span>КРУГ</span></div>
+    <p class="eyebrow">Безопасный обмен вещами</p><h1>Создать аккаунт</h1>
+    <div class="notice error" th:if="${param.error}" th:text="${param.error[0]}">Проверьте введённые данные.</div>
+    <div class="notice success" th:if="${param.sent}">Если этот адрес можно использовать, письмо с подтверждением отправлено. Ссылка действует 30 минут.</div>
+    <form method="post" th:action="@{/register}" class="form-grid">
+        <label class="wide">Имя и фамилия<input name="fullName" maxlength="200" autocomplete="name" required></label>
+        <label class="wide">Электронная почта<input name="email" type="email" maxlength="255" autocomplete="email" required></label>
+        <label class="wide">Телефон, необязательно<input name="phone" type="tel" maxlength="30" autocomplete="tel"></label>
+        <label class="wide">Пароль<input name="password" type="password" minlength="12" maxlength="72" autocomplete="new-password" required><small>Не менее 12 символов.</small></label>
+        <label class="wide">Повторите пароль<input name="passwordConfirmation" type="password" minlength="12" maxlength="72" autocomplete="new-password" required></label>
+        <div class="wide"><button class="button" type="submit">Зарегистрироваться</button></div>
+    </form>
+    <details><summary>Не пришло письмо?</summary><form method="post" th:action="@{/register/resend}" class="inline-form"><label>Электронная почта<input name="email" type="email" required></label><button class="button tiny secondary" type="submit">Отправить ещё раз</button></form></details>
+    <p><a th:href="@{/login}">Вернуться ко входу</a></p>
+</section></main></body></html>

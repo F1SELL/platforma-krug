@@ -1,0 +1,22 @@
+-- Удаление объектов этапа 2 для повторного разворачивания базы.
+-- Выполняется только в учебной базе данных.
+
+DROP TABLE IF EXISTS audit_log CASCADE;
+DROP TABLE IF EXISTS photos CASCADE;
+DROP TABLE IF EXISTS appeal_votes CASCADE;
+DROP TABLE IF EXISTS disputes CASCADE;
+DROP TABLE IF EXISTS ledger_entries CASCADE;
+DROP TABLE IF EXISTS link_intake_records CASCADE;
+DROP TABLE IF EXISTS chain_links CASCADE;
+DROP TABLE IF EXISTS accounts CASCADE;
+DROP TABLE IF EXISTS chain_participants CASCADE;
+DROP TABLE IF EXISTS shipments CASCADE;
+DROP TABLE IF EXISTS chain_versions CASCADE;
+DROP TABLE IF EXISTS exchange_chains CASCADE;
+DROP TABLE IF EXISTS wishes CASCADE;
+DROP TABLE IF EXISTS items CASCADE;
+DROP TABLE IF EXISTS categories CASCADE;
+DROP TABLE IF EXISTS participant_roles CASCADE;
+DROP TABLE IF EXISTS roles CASCADE;
+DROP TABLE IF EXISTS participants CASCADE;
+DROP TABLE IF EXISTS pickup_points CASCADE;

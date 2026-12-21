@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="ru" xmlns:th="http://www.thymeleaf.org">
+<body>
+<header th:fragment="header" class="topbar">
+    <meta name="csrf-token" th:content="${_csrf.token}">
+    <meta name="csrf-header" th:content="${_csrf.headerName}">
+    <div class="brand"><span class="brand-mark">К</span><span>КРУГ</span></div>
+    <nav><a href="/">Рабочий стол</a><a href="#profile">Профиль и баллы</a><a href="#items">Публикации</a><a href="#chains">Цепочки</a><a href="#disputes">Споры</a><a th:if="${#lists.contains(actor.roles, 'Администратор')}" href="/#risk-signals">Связанные аккаунты</a></nav>
+    <div class="user-chip"><span class="avatar" th:text="${actor.name.substring(0,1)}">А</span><span th:text="${actor.name}">Анна Смирнова</span><form method="post" th:action="@{/logout}"><button class="button tiny secondary" type="submit">Выйти</button></form></div>
+<script>
+document.addEventListener('DOMContentLoaded', () => document.querySelectorAll('form[method="post"]').forEach(form => {
+  if (!form.querySelector('input[name="_csrf"]')) {
+    const input = document.createElement('input'); input.type = 'hidden'; input.name = '_csrf';
+    input.value = document.querySelector('meta[name="csrf-token"]')?.content || ''; form.append(input);
+  }
+}));
+</script></header>
+</body>
+</html>

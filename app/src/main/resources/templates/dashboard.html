@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="ru" xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>КРУГ — рабочий стол</title>
+    <link rel="stylesheet" th:href="@{/css/krug.css}">
+</head>
+<body>
+<header th:replace="~{fragments :: header}"></header>
+<main class="page-shell">
+    <section class="hero">
+        <div><p class="eyebrow">Платформа безопасного обмена</p><h1>Рабочий стол КРУГ</h1><p class="lead">Публикации, цепочки обмена и контроль исполнения в одном окне.</p></div>
+        <div class="hero-note"><strong>Демо-сценарий</strong><span>Все операции подключены к PostgreSQL и PL/pgSQL.</span></div>
+    </section>
+    <div th:if="${message}" class="notice success" th:text="${message}"></div>
+    <div th:if="${error}" class="notice error" th:text="${error}"></div>
+    <section class="metric-grid">
+        <div class="metric-card"><span>Доступные вещи</span><strong th:text="${stats.availableItems}">3</strong><small>готовы к подбору</small></div>
+        <div class="metric-card"><span>Активные цепочки</span><strong th:text="${stats.activeChains}">1</strong><small>в исполнении</small></div>
+        <div class="metric-card"><span>Открытые споры</span><strong th:text="${stats.openDisputes}">1</strong><small>требуют решения</small></div>
+        <div class="metric-card"><span>Пункты выдачи</span><strong th:text="${stats.pickupPoints}">3</strong><small>доступны участникам</small></div>
+    </section>
+    <section id="profile" class="panel chains-panel"><div class="panel-heading"><div><p class="eyebrow">Личный кабинет</p><h2>Профиль и баллы</h2></div></div>
+        <div class="profile-grid"><form method="post" th:action="@{/profile}" class="form-grid profile-form"><label>Имя<input name="fullName" th:value="${profile.fullName}" required maxlength="200"></label><label>Телефон<input name="phone" th:value="${profile.phone}" maxlength="30"></label><label class="wide">Пункт выдачи по умолчанию<select name="pickupPointId"><option value="">Не выбран</option><option th:each="point : ${pickupPoints}" th:value="${point.id}" th:selected="${point.id == profile.pickupPointId}" th:text="${point.name + ' · ' + point.address}"></option></select></label><div class="wide"><button class="button tiny" type="submit">Сохранить профиль</button></div></form>
+        <div class="balance-box"><div><span>Всего баллов</span><strong th:text="${account.balance}">0</strong></div><div><span>Зарезервировано</span><strong th:text="${account.reserved}">0</strong></div><div><span>Доступно</span><strong th:text="${account.available}">0</strong></div><details><summary>Последние проводки</summary><article class="audit-row" th:each="entry : ${account.recentEntries}"><time th:text="${#temporals.format(entry.createdAt, 'dd.MM.yyyy HH:mm')}">Дата</time><strong th:text="${entry.type + ' ' + entry.amount}">CREDIT</strong><small th:text="${entry.description}">Комментарий</small></article></details></div></div>
+    </section>
+    <div class="content-grid">
+        <section id="items" class="panel">
+            <div class="panel-heading"><div><p class="eyebrow">Публикации</p><h2>Вещи участников</h2></div><span class="pill">Модерация</span></div>
+            <div class="item-list">
+                <article class="item-row" th:each="item : ${items}">
+                    <img class="item-photo" th:if="${item.photoId != null and #strings.startsWith(item.photoMime, 'image/')}" th:src="@{'/photos/' + ${item.photoId}}" th:alt="${item.title}">
+                    <div class="item-icon" th:unless="${item.photoId != null and #strings.startsWith(item.photoMime, 'image/')}" th:text="${item.title.substring(0,1)}">Э</div>
+                    <div class="item-main"><strong th:text="${item.title}">Электронная книга</strong><span th:text="${item.owner + ' · ' + item.category + ' · фото ' + item.photoCount + '/3'}">Анна · Электроника · фото 0/3</span><form th:if="${item.ownerId == actor.id and item.photoCount < 3}" method="post" enctype="multipart/form-data" th:action="@{'/items/' + ${item.id} + '/photos'}" class="upload-form"><input type="file" name="file" accept="image/jpeg,image/png,image/webp" required><button class="button tiny secondary" type="submit">Добавить фото</button></form></div>
+                    <div class="item-meta"><strong th:text="${#numbers.formatDecimal(item.value, 0, 2) + ' ₽'}">7 000 ₽</strong><span th:text="${item.condition}">GOOD</span></div>
+                    <div class="status" th:classappend="${item.moderationStatus == 'APPROVED'} ? ' ok' : (${item.moderationStatus == 'PENDING'} ? ' pending' : ' muted')" th:text="${item.moderationStatus}">APPROVED</div>
+                    <div class="actions" th:if="${item.moderationStatus == 'PENDING' and (#lists.contains(actor.roles, 'Модератор') or #lists.contains(actor.roles, 'Администратор'))}"><form method="post" th:action="@{'/items/' + ${item.id} + '/moderate'}"><input type="hidden" name="approved" value="true"><input type="number" name="moderatedValue" min="0.01" step="0.01" placeholder="Оценка" required><button class="button tiny" type="submit">Одобрить</button></form><form method="post" th:action="@{'/items/' + ${item.id} + '/moderate'}"><input type="hidden" name="approved" value="false"><input type="text" name="comment" placeholder="Причина отклонения" required><button class="button tiny secondary" type="submit">Отклонить</button></form></div>
+                </article>
+            </div>
+            <details class="create-box" th:if="${#lists.contains(actor.roles, 'Участник')}"><summary>Опубликовать вещь и желание</summary><form method="post" th:action="@{/items}" th:object="${itemForm}" class="form-grid"><label>Название вещи<input th:field="*{title}" required></label><label>Категория вещи<select th:field="*{categoryId}" required><option value="">Выберите</option><option th:each="category : ${categories}" th:value="${category.id}" th:text="${category.name}"></option></select></label><label>Состояние<select th:field="*{condition}"><option value="NEW">Новая</option><option value="GOOD">Хорошее</option><option value="USED">Использованное</option><option value="DAMAGED">Повреждённое</option></select></label><label>Заявленная стоимость<input type="number" min="0.01" step="0.01" th:field="*{declaredValue}" required></label><label>Желаемая категория<select th:field="*{wishCategoryId}" required><option value="">Что хотите получить</option><option th:each="category : ${categories}" th:value="${category.id}" th:text="${category.name}"></option></select></label><label>Город<input th:field="*{city}"></label><label>Минимальная стоимость желания<input type="number" min="0" step="0.01" th:field="*{minValue}"></label><label>Максимальная стоимость желания<input type="number" min="0" step="0.01" th:field="*{maxValue}"></label><label class="wide">Описание вещи<textarea th:field="*{description}" rows="2"></textarea></label><div class="wide"><button class="button" type="submit">Опубликовать на модерацию</button></div></form></details>
+        </section>
+        <aside class="side-column">
+            <section id="disputes" class="panel compact"><div class="panel-heading"><div><p class="eyebrow">Контроль</p><h2>Споры и апелляции</h2></div></div>
+                <div class="dispute-row" th:each="dispute : ${disputes}"><div class="dispute-dot"></div><div>
+                    <strong th:text="${dispute.reason}">Пример претензии</strong><span th:text="${dispute.type + ' · ' + dispute.openedBy + ' · ' + dispute.status}">CLAIM · Борис · OPEN</span>
+                    <small th:if="${dispute.description}" th:text="${dispute.description}"></small>
+                    <div class="evidence-list" th:each="photo : ${disputePhotos[dispute.id]}"><a th:href="@{'/photos/' + ${photo.id}}" target="_blank" th:text="${photo.fileName + ' · ' + photo.uploadedBy}">evidence.png</a></div>
+                    <form th:if="${(dispute.status == 'OPEN' or dispute.status == 'IN_REVIEW') and (#lists.contains(actor.roles, 'Участник') or #lists.contains(actor.roles, 'Арбитр'))}" method="post" enctype="multipart/form-data" th:action="@{'/disputes/' + ${dispute.id} + '/photos'}" class="upload-form"><input type="file" name="file" accept="image/jpeg,image/png,image/webp" required><button class="button tiny secondary" type="submit">Добавить доказательство</button></form>
+                    <small th:if="${dispute.type == 'APPEAL'}" th:text="${'Голоса арбитров: ' + dispute.voteCount + '/3 · итог: ' + (dispute.outcome == null ? 'ожидается' : dispute.outcome)}"></small>
+                    <form th:if="${dispute.type != 'APPEAL' and (dispute.status == 'OPEN' or dispute.status == 'IN_REVIEW') and #lists.contains(actor.roles, 'Арбитр')}" method="post" th:action="@{'/disputes/' + ${dispute.id} + '/resolve'}" class="inline-form"><input name="decision" required placeholder="Решение"><input name="outcome" value="Претензия рассмотрена"><input name="compensation" type="number" min="0" step="0.01" value="0"><button class="button tiny" type="submit">Вынести решение</button></form>
+                    <form th:if="${dispute.type != 'APPEAL' and (dispute.status == 'RESOLVED' or dispute.status == 'REJECTED') and dispute.openedById == actor.id and !dispute.hasAppeal and #lists.contains(actor.roles, 'Участник')}" method="post" th:action="@{'/disputes/' + ${dispute.id} + '/appeal'}" class="inline-form"><input name="reason" required maxlength="200" placeholder="Причина апелляции"><input name="description" placeholder="Дополнительные аргументы"><button class="button tiny secondary" type="submit">Подать апелляцию</button></form>
+                    <form th:if="${dispute.type == 'APPEAL' and dispute.status == 'IN_REVIEW' and dispute.voteCount < 3 and #lists.contains(actor.roles, 'Арбитр') and dispute.openedById != actor.id and (dispute.arbiterId == null or dispute.arbiterId != actor.id)}" method="post" th:action="@{'/disputes/' + ${dispute.id} + '/vote'}" class="inline-form"><select name="decision"><option value="UPHOLD">Оставить решение без изменения</option><option value="REVERSE">Отменить решение</option><option value="PARTIAL">Изменить частично</option></select><input name="comment" placeholder="Обоснование голоса"><button class="button tiny" type="submit">Проголосовать</button></form>
+                </div></div>
+            </section>
+            <section class="panel compact guide"><p class="eyebrow">Демонстрация</p><h2>Сценарий защиты</h2><ol><li>Создать публикацию — запись появится со статусом PENDING.</li><li>Одобрить её ролью модератора.</li><li>Открыть цепочку и изменить решение участника.</li><li>Закрыть звено процедурой и открыть спор.</li></ol></section>
+        </aside>
+    </div>
+    <section id="roles" class="panel chains-panel" th:if="${#lists.contains(actor.roles, 'Администратор')}">
+        <div class="panel-heading"><div><p class="eyebrow">Администрирование</p><h2>Пользователи и роли</h2></div></div>
+        <article class="role-row" th:each="person : ${actors}">
+            <div class="role-person"><strong th:text="${person.name}">Имя</strong><span th:text="${person.email}">user@example.test</span><small th:text="${#strings.listJoin(person.roles, ', ')}">Роли</small></div>
+            <form method="post" th:action="@{'/admin/participants/' + ${person.id} + '/roles'}" class="role-form">
+                <select name="roleCode" required><option th:each="code : ${roleCodes}" th:value="${code}" th:text="${code}"></option></select><button class="button tiny" type="submit">Назначить</button>
+            </form>
+            <form method="post" th:action="@{'/admin/participants/' + ${person.id} + '/roles/revoke'}" class="role-form">
+                <select name="roleCode" required><option th:each="code : ${roleCodes}" th:value="${code}" th:text="${code}"></option></select><button class="button tiny secondary" type="submit">Отозвать</button>
+            </form>
+        </article>
+        <p class="helper">Можно назначать и отзывать любые роли, включая ADMINISTRATOR. Снять роль последнего администратора нельзя.</p>
+    </section>
+    <section id="audit" class="panel chains-panel" th:if="${#lists.contains(actor.roles, 'Администратор')}">
+        <div class="panel-heading"><div><p class="eyebrow">Контроль изменений</p><h2>Журнал действий</h2></div><form method="post" th:action="@{/admin/reconciliation}"><button class="button secondary" type="submit">Сверить резервы и проводки</button></form></div>
+        <div class="audit-list"><article class="audit-row" th:each="entry : ${auditEntries}"><time th:text="${#temporals.format(entry.createdAt, 'dd.MM.yyyy HH:mm')}">21.10.2026 18:00</time><strong th:text="${entry.actor + ' · ' + entry.role}">Пользователь · Участник</strong><span th:text="${entry.action}">ITEM_PUBLISHED</span><small th:text="${entry.entity + ' #' + entry.entityId}">items #1</small></article></div>
+    </section>
+    <section id="risk-signals" class="panel chains-panel" th:if="${#lists.contains(actor.roles, 'Администратор')}">
+        <div class="panel-heading"><div><p class="eyebrow">Проверка без автосанкций</p><h2>Связанные аккаунты</h2></div><span class="pill" th:text="${riskSignals.size() + ' сигналов'}">0 сигналов</span></div>
+        <p class="helper">Совпадение телефона или близкое время регистрации из одной внешней сети — только повод для ручной проверки, а не доказательство нарушения. Автоматической блокировки нет.</p>
+        <div th:if="${#lists.isEmpty(riskSignals)}" class="empty-state">Совпадений по доступным сигналам не найдено.</div>
+        <article class="risk-row" th:each="signal : ${riskSignals}">
+            <div><strong th:text="${signal.nameA}">Участник A</strong><span th:text="${signal.emailA}">a@example.test</span></div>
+            <span class="risk-connector" aria-hidden="true">↔</span>
+            <div><strong th:text="${signal.nameB}">Участник B</strong><span th:text="${signal.emailB}">b@example.test</span></div>
+            <small th:text="${signal.indicators}">Совпадающий сигнал</small>
+        </article>
+    </section>
+    <section id="chains" class="panel chains-panel"><div class="panel-heading"><div><p class="eyebrow">Сквозной процесс</p><h2>Цепочки обмена</h2></div><div class="actions" th:if="${#lists.contains(actor.roles, 'Администратор')}"><form method="post" th:action="@{/chains/build}"><button class="button" type="submit">Найти замкнутую</button></form><form method="post" th:action="@{/chains/build/open}"><button class="button secondary" type="submit">Найти открытую через фонд</button></form></div></div><p class="helper">Подбор проверяет активные желания, состояние и стоимость вещей. Открытая цепочка использует резервную вещь и баллы фонда. Каждый вариант создаётся одной транзакцией.</p><div class="chain-row" th:each="chain : ${chains}"><div class="chain-number" th:text="${'#' + chain.id}">#1</div><div class="chain-main"><strong th:text="${'Версия ' + chain.versionNumber + ' · ' + chain.status}">Версия 1 · CONFIRMED</strong><span th:text="${chain.acceptedParticipants + '/' + chain.totalParticipants + ' участников подтвердили · ' + chain.completedLinks + '/' + chain.totalLinks + ' звеньев завершено'}">3/3 участников подтвердили · 0/1 звеньев завершено</span><small th:if="${chain.status == 'AWAITING_CONFIRMATION' and chain.confirmationDeadline != null}" th:text="${'Подтвердить до ' + #temporals.format(chain.confirmationDeadline, 'dd.MM.yyyy HH:mm')}"></small><small th:if="${(chain.status == 'CONFIRMED' or chain.status == 'IN_PROGRESS') and chain.collectionDeadline != null}" th:text="${'Завершить до ' + #temporals.format(chain.collectionDeadline, 'dd.MM.yyyy HH:mm')}"></small><div class="progress"><i th:style="${'width:' + chain.progressPercent + '%'}"></i></div></div><a class="button tiny" th:href="@{'/chains/' + ${chain.versionId}}">Открыть</a></div></section>
+</main>
+</body>
+</html>

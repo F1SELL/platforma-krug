@@ -1,0 +1,48 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: krug
+      POSTGRES_USER: krug
+      POSTGRES_PASSWORD: krug
+      KRUG_SEED_PROFILE: ${KRUG_SEED_PROFILE:-application}
+    ports:
+      - "127.0.0.1:${KRUG_DB_PORT:-55432}:5432"
+    volumes:
+      - krug-pgdata:/var/lib/postgresql/data
+      - "./step 2/Даталогическая модель — цепочки без версий:/opt/krug-stage2:ro"
+      - ./scripts/init-accepted-db.sh:/docker-entrypoint-initdb.d/00-krug.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U krug -d krug"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  app:
+    build:
+      context: ./app
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://db:5432/${KRUG_DATABASE:-krug}
+      SPRING_DATASOURCE_USERNAME: krug
+      SPRING_DATASOURCE_PASSWORD: krug
+      SPRING_PROFILES_ACTIVE: docker,local-demo
+      KRUG_MAINTENANCE_ENABLED: "${KRUG_MAINTENANCE_ENABLED:-true}"
+      KRUG_DEMO_PASSWORD: "${KRUG_DEMO_PASSWORD:-Krug-demo-2026!}"
+      KRUG_SMTP_HOST: mailpit
+      KRUG_SMTP_PORT: 1025
+      KRUG_PUBLIC_BASE_URL: http://localhost:${KRUG_APP_PORT:-8080}
+    ports:
+      - "127.0.0.1:${KRUG_APP_PORT:-8080}:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+      mailpit:
+        condition: service_started
+
+  mailpit:
+    image: axllent/mailpit:v1.27
+    ports:
+      - "127.0.0.1:${KRUG_MAIL_PORT:-8025}:8025"
+
+volumes:
+  krug-pgdata:

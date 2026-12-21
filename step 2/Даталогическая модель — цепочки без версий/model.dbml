@@ -1,0 +1,351 @@
+Project krug_exchange {
+  database_type: 'PostgreSQL'
+  Note: 'Целевая схема без пар и версий. CHECK, частичные индексы, вычисляемые поля и триггеры задаёт 01_schema.sql.'
+}
+
+Table pickup_points {
+  id integer [pk, increment]
+  name varchar(150) [not null]
+  address text [not null]
+  city varchar(120) [not null]
+  storage_fee_per_day numeric(10,2) [not null, default: 0]
+  status varchar(30) [not null]
+  created_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+  Note: 'Пункт приёмки, хранения или выдачи.'
+}
+
+Table participants {
+  id integer [pk, increment]
+  email varchar(255) [not null, unique]
+  phone varchar(30)
+  password_hash varchar(255) [not null]
+  full_name varchar(200) [not null]
+  email_verified boolean [not null, default: false]
+  rating numeric(5,2) [not null, default: 0]
+  default_pickup_point_id integer
+  status varchar(30) [not null]
+  created_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamptz
+  Note: 'Участник платформы. Назначения ролей хранятся отдельно.'
+}
+
+Table participant_email_verifications {
+  token_hash char(64) [pk]
+  participant_id integer [not null, unique]
+  created_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+  expires_at timestamptz [not null]
+  consumed_at timestamptz
+  Note: 'Хеш одноразового токена подтверждения почты.'
+}
+
+Table roles {
+  id smallint [pk, increment]
+  code varchar(30) [not null, unique]
+  name varchar(100) [not null]
+  description text
+  Note: 'Справочник ролей участников и сотрудников.'
+}
+
+Table participant_roles {
+  participant_id integer [not null]
+  role_id smallint [not null]
+  assigned_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+  indexes {
+    (participant_id, role_id) [pk]
+  }
+  Note: 'Назначения ролей. Одна строка на сочетание участника и роли.'
+}
+
+Table categories {
+  id integer [pk, increment]
+  parent_category_id integer
+  name varchar(120) [not null, unique]
+  description text
+  is_active boolean [not null, default: true]
+  Note: 'Категории каталога с необязательной родительской категорией.'
+}
+
+Table items {
+  id bigint [pk, increment]
+  owner_id integer [not null]
+  category_id integer [not null]
+  title varchar(200) [not null]
+  description text
+  condition varchar(30) [not null]
+  declared_value numeric(12,2) [not null]
+  moderated_value numeric(12,2)
+  exchange_value numeric(12,2) [note: 'Вычисляемый столбец: COALESCE(moderated_value, declared_value).']
+  moderation_status varchar(30) [not null]
+  availability_status varchar(30) [not null, note: 'DRAFT, AVAILABLE или ARCHIVED. Активный резерв хранится отдельно.']
+  moderation_comment text
+  created_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+  updated_at timestamptz
+  indexes {
+    (id, category_id) [unique]
+    (id, owner_id) [unique]
+  }
+  Note: 'Карточка вещи одного владельца. Текущая оценка вычисляется из уточнённой или заявленной.'
+}
+
+Table wishes {
+  id bigint [pk, increment]
+  item_id bigint [not null, note: 'Какую вещь участник предлагает взамен.']
+  category_id integer [not null]
+  target_item_id bigint [note: 'Необязательная цель на конкретный экземпляр. Категория должна совпадать.']
+  desired_condition varchar(30)
+  min_value numeric(12,2)
+  max_value numeric(12,2)
+  city varchar(120)
+  accepts_points boolean [not null, default: false]
+  status varchar(30) [not null]
+  created_at timestamptz [not null, default: `CURRENT_TIMESTAMP`, note: 'Дата постановки желания в очередь.']
+  Note: 'Альтернативное желание к выставленной вещи. При равенстве условий подбора очередь определяется по created_at и id.'
+}
+
+Table possible_links {
+  id bigint [pk, increment]
+  wish_id bigint [not null]
+  desired_item_id bigint [not null, note: 'Какая конкретная вещь подходит под желание.']
+  indexes {
+    (wish_id, desired_item_id) [unique]
+    (id, desired_item_id) [unique]
+  }
+  Note: 'Одно направленное совпадение между желанием и конкретной вещью. Предлагаемая вещь берётся из wishes.item_id.'
+}
+
+Table exchange_chains {
+  id bigint [pk, increment]
+  status varchar(30) [not null, default: 'FORMING']
+  value_tolerance numeric(12,2) [not null, note: 'Индивидуальный допуск по разнице оценок на момент создания предложения.']
+  created_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+  confirmation_deadline timestamptz [not null]
+  collection_deadline timestamptz
+  claim_deadline timestamptz
+  cancel_reason text
+  completed_at timestamptz
+  Note: 'Одно предложение замкнутого обмена. Изменение состава означает создание новой цепочки.'
+}
+
+Table chain_links {
+  chain_id bigint [not null]
+  possible_link_id bigint [not null]
+  offered_value numeric(12,2) [not null, note: 'Оценка отдаваемой вещи на момент согласования.']
+  desired_value numeric(12,2) [not null, note: 'Оценка получаемой вещи на момент согласования.']
+  indexes {
+    (chain_id, possible_link_id) [pk]
+  }
+  Note: 'Набор звеньев конкретной цепочки и снимок оценок. Порядок восстанавливается по вещам.'
+}
+
+Table chain_participants {
+  chain_id bigint [not null]
+  participant_id integer [not null]
+  decision_status varchar(30) [not null, default: 'PENDING']
+  decision_at timestamptz
+  hold_amount numeric(12,2) [not null, default: 0]
+  hold_status varchar(30) [not null]
+  indexes {
+    (chain_id, participant_id) [pk]
+  }
+  Note: 'Одно решение участника по конкретной цепочке, до ответа PENDING.'
+}
+
+Table item_reservations {
+  item_id bigint [pk]
+  chain_id bigint [not null]
+  possible_link_id bigint [not null, note: 'Член цепочки, по которому эту вещь получает участник.']
+  reserved_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+  Note: 'Только активные резервы. Первичный ключ гарантирует один резерв на вещь.'
+}
+
+Table shipments {
+  id bigint [pk, increment]
+  from_pickup_point_id integer [not null]
+  to_pickup_point_id integer [not null]
+  status varchar(30) [not null]
+  planned_at timestamptz
+  departed_at timestamptz
+  arrived_at timestamptz
+  incident_description text
+  created_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+  indexes {
+    (id, from_pickup_point_id, to_pickup_point_id) [unique]
+  }
+  Note: 'Рейс между пунктами. Может перевозить вещи из разных цепочек.'
+}
+
+Table transfers {
+  id bigint [pk, increment]
+  chain_id bigint [not null]
+  possible_link_id bigint [not null]
+  item_id bigint [not null]
+  sender_id integer [not null]
+  recipient_id integer [not null]
+  source_pickup_point_id integer [not null]
+  destination_pickup_point_id integer [not null]
+  shipment_id bigint [note: 'Необязательный рейс с теми же точками отправления и назначения.']
+  delivery_status varchar(30) [not null, default: 'NOT_STARTED']
+  delivery_code_hash varchar(255) [note: 'Хеш кода выдачи. NULL до генерации и после погашения.']
+  code_expires_at timestamptz
+  handover_result varchar(20)
+  received_at timestamptz
+  final_outcome varchar(30)
+  discrepancy_percent numeric(5,2)
+  return_required boolean [not null, default: false]
+  storage_charged_until timestamptz
+  storage_fee_due numeric(14,2) [not null, default: 0]
+  indexes {
+    (chain_id, possible_link_id) [unique]
+    (chain_id, item_id) [unique]
+    (chain_id, sender_id) [unique]
+    (chain_id, recipient_id) [unique]
+    (chain_id, id) [unique]
+  }
+  Note: 'Фактическая передача по звену согласованной цепочки. Передают желаемую вещь владельцу предлагаемой.'
+}
+
+Table link_intake_records {
+  id bigint [pk, increment]
+  transfer_id bigint [not null]
+  operator_id integer
+  outcome varchar(30) [not null]
+  inspected_at timestamptz [not null, default: `clock_timestamp()`]
+  observed_condition varchar(30)
+  note text
+  Note: 'Акты приёмки по передаче. Частичный уникальный индекс допускает один успешный акт.'
+}
+
+Table accounts {
+  id bigint [pk, increment]
+  participant_id integer [unique]
+  account_type varchar(20) [not null]
+  balance numeric(14,2) [not null, default: 0]
+  reserved_balance numeric(14,2) [not null, default: 0]
+  status varchar(30) [not null]
+  created_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+  Note: 'Пользовательский счёт либо системный фонд. Точный баланс и зарезервированная сумма.'
+}
+
+Table ledger_entries {
+  id bigint [pk, increment]
+  operation_group_id uuid [not null]
+  account_id bigint [not null]
+  chain_id bigint
+  entry_type varchar(10) [not null]
+  amount numeric(14,2) [not null]
+  description text
+  created_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+  Note: 'Проводки операций с баллами. Группируются по operation_group_id.'
+}
+
+Table disputes {
+  id bigint [pk, increment]
+  chain_id bigint [not null]
+  transfer_id bigint
+  opened_by integer [not null]
+  responsible_arbiter_id integer
+  parent_dispute_id bigint
+  dispute_type varchar(30) [not null]
+  status varchar(30) [not null]
+  reason varchar(200) [not null]
+  description text
+  decision_text text
+  outcome varchar(50)
+  compensation_amount numeric(12,2)
+  opened_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+  resolved_at timestamptz
+  indexes {
+    (chain_id, id) [unique]
+  }
+  Note: 'Претензии, инциденты и апелляции. Передача и родительский спор принадлежат той же цепочке.'
+}
+
+Table appeal_votes {
+  id bigint [pk, increment]
+  dispute_id bigint [not null]
+  arbiter_id integer [not null]
+  decision varchar(30) [not null]
+  comment text
+  voted_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+  indexes {
+    (dispute_id, arbiter_id) [unique]
+  }
+  Note: 'Одно решение одного арбитра по апелляции.'
+}
+
+Table photos {
+  id bigint [pk, increment]
+  item_id bigint
+  transfer_id bigint
+  dispute_id bigint
+  photo_type varchar(30) [not null]
+  file_name varchar(255) [not null]
+  mime_type varchar(100) [not null]
+  size_bytes integer [not null]
+  content bytea [not null]
+  checksum varchar(128) [not null]
+  uploaded_by integer [not null]
+  created_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+  Note: 'Бинарное содержимое фото. Ровно одна связь с вещью, передачей или спором.'
+}
+
+Table audit_log {
+  id bigint [pk, increment]
+  participant_id integer
+  role_id smallint
+  action_code varchar(80) [not null]
+  entity_type varchar(50) [not null]
+  entity_id bigint [note: 'ID из разных предметных таблиц. Тип цели хранится в entity_type.']
+  result varchar(30) [not null]
+  details jsonb
+  created_at timestamptz [not null, default: `CURRENT_TIMESTAMP`]
+  request_id uuid
+  Note: 'История действий с идентификатором изменённого объекта.'
+}
+
+Ref: participants.default_pickup_point_id > pickup_points.id [delete: set null]
+Ref: participant_email_verifications.participant_id > participants.id [delete: cascade]
+Ref: participant_roles.participant_id > participants.id [delete: cascade]
+Ref: participant_roles.role_id > roles.id [delete: restrict]
+Ref: categories.parent_category_id > categories.id [delete: restrict]
+Ref: items.owner_id > participants.id [delete: restrict]
+Ref: items.category_id > categories.id [delete: restrict]
+Ref: wishes.item_id > items.id [delete: restrict]
+Ref: wishes.category_id > categories.id [delete: restrict]
+Ref: wishes.(target_item_id, category_id) > items.(id, category_id) [delete: restrict]
+Ref: possible_links.wish_id > wishes.id [delete: restrict]
+Ref: possible_links.desired_item_id > items.id [delete: restrict]
+Ref: chain_links.chain_id > exchange_chains.id [delete: restrict]
+Ref: chain_links.possible_link_id > possible_links.id [delete: restrict]
+Ref: chain_participants.chain_id > exchange_chains.id [delete: restrict]
+Ref: chain_participants.participant_id > participants.id [delete: restrict]
+Ref: item_reservations.(chain_id, possible_link_id) > chain_links.(chain_id, possible_link_id) [delete: restrict]
+Ref: item_reservations.(possible_link_id, item_id) > possible_links.(id, desired_item_id) [delete: restrict]
+Ref: shipments.from_pickup_point_id > pickup_points.id [delete: restrict]
+Ref: shipments.to_pickup_point_id > pickup_points.id [delete: restrict]
+Ref: transfers.source_pickup_point_id > pickup_points.id [delete: restrict]
+Ref: transfers.destination_pickup_point_id > pickup_points.id [delete: restrict]
+Ref: transfers.(chain_id, possible_link_id) > chain_links.(chain_id, possible_link_id) [delete: no action]
+Ref: transfers.(possible_link_id, item_id) > possible_links.(id, desired_item_id) [delete: no action]
+Ref: transfers.(item_id, sender_id) > items.(id, owner_id) [delete: no action]
+Ref: transfers.(chain_id, sender_id) > chain_participants.(chain_id, participant_id) [delete: no action]
+Ref: transfers.(chain_id, recipient_id) > chain_participants.(chain_id, participant_id) [delete: no action]
+Ref: transfers.(shipment_id, source_pickup_point_id, destination_pickup_point_id) > shipments.(id, from_pickup_point_id, to_pickup_point_id) [delete: no action]
+Ref: link_intake_records.transfer_id > transfers.id [delete: restrict]
+Ref: link_intake_records.operator_id > participants.id [delete: restrict]
+Ref: accounts.participant_id > participants.id [delete: restrict]
+Ref: ledger_entries.account_id > accounts.id [delete: restrict]
+Ref: ledger_entries.chain_id > exchange_chains.id [delete: restrict]
+Ref: disputes.chain_id > exchange_chains.id [delete: restrict]
+Ref: disputes.opened_by > participants.id [delete: restrict]
+Ref: disputes.responsible_arbiter_id > participants.id [delete: restrict]
+Ref: disputes.(chain_id, transfer_id) > transfers.(chain_id, id) [delete: restrict]
+Ref: disputes.(chain_id, parent_dispute_id) > disputes.(chain_id, id) [delete: restrict]
+Ref: appeal_votes.dispute_id > disputes.id [delete: cascade]
+Ref: appeal_votes.arbiter_id > participants.id [delete: restrict]
+Ref: photos.item_id > items.id [delete: cascade]
+Ref: photos.transfer_id > transfers.id [delete: restrict]
+Ref: photos.dispute_id > disputes.id [delete: cascade]
+Ref: photos.uploaded_by > participants.id [delete: restrict]
+Ref: audit_log.participant_id > participants.id [delete: set null]
+Ref: audit_log.role_id > roles.id [delete: set null]

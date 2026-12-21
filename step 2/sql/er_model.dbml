@@ -1,0 +1,301 @@
+Project KRUg_ER {
+  database_type: 'PostgreSQL'
+  Note: 'Концептуальная ER-модель платформы КРУГ для второго этапа курсовой работы'
+}
+
+Table participants {
+  id int [pk, increment]
+  email varchar(255) [not null, unique]
+  email_verified boolean [not null, default: true]
+  phone varchar(30)
+  password_hash varchar(255) [not null]
+  full_name varchar(200) [not null]
+  rating decimal(5,2) [not null, default: 0]
+  default_pickup_point_id int
+  status varchar(30) [not null]
+  created_at timestamp [not null]
+  updated_at timestamp
+}
+
+Table participant_email_verifications {
+  token_hash char(64) [pk, note: 'Хеш SHA-256 одноразовой ссылки; исходный токен не хранится']
+  participant_id int [not null, unique]
+  created_at timestamp [not null]
+  expires_at timestamp [not null]
+  consumed_at timestamp
+}
+
+Table roles {
+  id smallint [pk, increment]
+  code varchar(30) [not null, unique]
+  name varchar(100) [not null]
+  description text
+}
+
+Table participant_roles {
+  participant_id int [pk]
+  role_id smallint [pk]
+  assigned_at timestamp [not null]
+}
+
+Table categories {
+  id int [pk, increment]
+  parent_category_id int
+  name varchar(120) [not null, unique]
+  description text
+  is_active boolean [not null, default: true]
+}
+
+Table items {
+  id bigint [pk, increment]
+  owner_id int [not null]
+  category_id int [not null]
+  title varchar(200) [not null]
+  description text
+  condition varchar(30) [not null]
+  declared_value decimal(12,2) [not null]
+  moderated_value decimal(12,2)
+  moderation_status varchar(30) [not null]
+  availability_status varchar(30) [not null]
+  moderation_comment text
+  created_at timestamp [not null]
+  updated_at timestamp
+}
+
+Table wishes {
+  id bigint [pk, increment]
+  item_id bigint [not null]
+  category_id int [not null]
+  desired_condition varchar(30)
+  min_value decimal(12,2)
+  max_value decimal(12,2)
+  city varchar(120)
+  accepts_points boolean [not null, default: false]
+  status varchar(30) [not null]
+  priority smallint [not null, default: 0]
+  created_at timestamp [not null]
+}
+
+Table pickup_points {
+  id int [pk, increment]
+  name varchar(150) [not null]
+  address text [not null]
+  city varchar(120) [not null]
+  storage_fee_per_day decimal(10,2) [not null, default: 0]
+  status varchar(30) [not null]
+  created_at timestamp [not null]
+}
+
+Table exchange_chains {
+  id bigint [pk, increment]
+  chain_type varchar(20) [not null, note: 'CLOSED or OPEN']
+  status varchar(30) [not null]
+  confirmation_deadline timestamp
+  collection_deadline timestamp
+  claim_deadline timestamp
+  cancel_reason text
+  created_at timestamp [not null]
+  completed_at timestamp
+}
+
+Table chain_versions {
+  id bigint [pk, increment]
+  chain_id bigint [not null]
+  version_number int [not null]
+  conditions_snapshot json
+  total_compensation decimal(12,2) [not null, default: 0]
+  is_current boolean [not null, default: true]
+  created_at timestamp [not null]
+  valid_from timestamp
+  valid_to timestamp
+
+  indexes {
+    (chain_id, version_number) [unique]
+  }
+}
+
+Table chain_participants {
+  chain_version_id bigint [pk]
+  participant_id int [pk]
+  decision_status varchar(30) [not null]
+  decision_at timestamp
+  hold_amount decimal(12,2) [not null, default: 0]
+  hold_status varchar(30) [not null]
+}
+
+Table chain_links {
+  id bigint [pk, increment]
+  chain_version_id bigint [not null]
+  item_id bigint [not null]
+  sender_id int [not null]
+  recipient_id int [not null]
+  source_pickup_point_id int [not null]
+  destination_pickup_point_id int [not null]
+  shipment_id bigint
+  acceptance_status varchar(30) [not null]
+  accepted_at timestamptz
+  accepted_condition varchar(30)
+  delivery_status varchar(30) [not null]
+  delivery_code varchar(80)
+  code_expires_at timestamp
+  final_outcome varchar(30)
+  discrepancy_percent decimal(5,2)
+  return_required boolean [not null, default: false]
+  storage_charged_until timestamptz
+  storage_fee_due decimal(14,2) [not null, default: 0]
+
+  indexes {
+    (chain_version_id, id)
+    (chain_version_id, sender_id) [unique]
+    (chain_version_id, recipient_id) [unique]
+    (chain_version_id, item_id) [unique]
+  }
+}
+
+Table link_intake_records {
+  id bigint [pk, increment]
+  chain_link_id bigint [not null]
+  operator_id int [note: 'Обязателен для новых актов, у старых может быть неизвестен']
+  outcome varchar(30) [not null, note: 'ACCEPTED или REJECTED. Частичный уникальный индекс допускает один успешный акт на звено']
+  inspected_at timestamptz [not null]
+  observed_condition varchar(30)
+  note text
+
+  indexes {
+    (chain_link_id, id)
+  }
+}
+
+Table accounts {
+  id bigint [pk, increment]
+  participant_id int
+  account_type varchar(20) [not null, note: 'PARTICIPANT or FUND']
+  balance decimal(14,2) [not null, default: 0]
+  reserved_balance decimal(14,2) [not null, default: 0]
+  status varchar(30) [not null]
+  created_at timestamp [not null]
+}
+
+Table ledger_entries {
+  id bigint [pk, increment]
+  operation_group_id uuid [not null]
+  account_id bigint [not null]
+  chain_version_id bigint
+  entry_type varchar(10) [not null, note: 'DEBIT or CREDIT']
+  amount decimal(14,2) [not null]
+  description text
+  created_at timestamp [not null]
+}
+
+Table shipments {
+  id bigint [pk, increment]
+  chain_id bigint [not null]
+  from_pickup_point_id int [not null]
+  to_pickup_point_id int [not null]
+  status varchar(30) [not null]
+  planned_at timestamp
+  departed_at timestamp
+  arrived_at timestamp
+  incident_description text
+  created_at timestamp [not null]
+}
+
+Table disputes {
+  id bigint [pk, increment]
+  chain_version_id bigint [not null]
+  chain_link_id bigint
+  opened_by int [not null]
+  responsible_arbiter_id int
+  parent_dispute_id bigint
+  dispute_type varchar(30) [not null, note: 'CLAIM, INCIDENT or APPEAL']
+  status varchar(30) [not null]
+  reason varchar(200) [not null]
+  description text
+  decision_text text
+  outcome varchar(50)
+  compensation_amount decimal(12,2)
+  opened_at timestamp [not null]
+  resolved_at timestamp
+}
+
+Table appeal_votes {
+  id bigint [pk, increment]
+  dispute_id bigint [not null]
+  arbiter_id int [not null]
+  decision varchar(30) [not null]
+  comment text
+  voted_at timestamp [not null]
+
+  indexes {
+    (dispute_id, arbiter_id) [unique]
+  }
+}
+
+Table photos {
+  id bigint [pk, increment]
+  item_id bigint
+  chain_link_id bigint
+  dispute_id bigint
+  photo_type varchar(30) [not null, note: 'ITEM, ACCEPTANCE, DAMAGE or EVIDENCE']
+  file_name varchar(255) [not null]
+  mime_type varchar(100) [not null]
+  size_bytes int [not null]
+  content bytea [not null, note: 'PostgreSQL binary data']
+  checksum varchar(128) [not null]
+  uploaded_by int [not null]
+  created_at timestamp [not null]
+}
+
+Table audit_log {
+  id bigint [pk, increment]
+  participant_id int
+  role_id smallint
+  action_code varchar(80) [not null]
+  entity_type varchar(50) [not null]
+  entity_id bigint
+  result varchar(30) [not null]
+  details json
+  created_at timestamp [not null]
+  request_id uuid
+}
+
+Ref: participants.default_pickup_point_id > pickup_points.id
+Ref: participant_email_verifications.participant_id > participants.id
+Ref: participant_roles.participant_id > participants.id
+Ref: participant_roles.role_id > roles.id
+Ref: categories.parent_category_id > categories.id
+Ref: items.owner_id > participants.id
+Ref: items.category_id > categories.id
+Ref: wishes.item_id > items.id
+Ref: wishes.category_id > categories.id
+Ref: chain_versions.chain_id > exchange_chains.id
+Ref: chain_participants.chain_version_id > chain_versions.id
+Ref: chain_participants.participant_id > participants.id
+Ref: chain_links.chain_version_id > chain_versions.id
+Ref: chain_links.item_id > items.id
+Ref: chain_links.sender_id > participants.id
+Ref: chain_links.recipient_id > participants.id
+Ref: chain_links.source_pickup_point_id > pickup_points.id
+Ref: chain_links.destination_pickup_point_id > pickup_points.id
+Ref: chain_links.shipment_id > shipments.id
+Ref: link_intake_records.chain_link_id > chain_links.id
+Ref: link_intake_records.operator_id > participants.id
+Ref: accounts.participant_id > participants.id
+Ref: ledger_entries.account_id > accounts.id
+Ref: ledger_entries.chain_version_id > chain_versions.id
+Ref: shipments.chain_id > exchange_chains.id
+Ref: shipments.from_pickup_point_id > pickup_points.id
+Ref: shipments.to_pickup_point_id > pickup_points.id
+Ref: disputes.chain_version_id > chain_versions.id
+Ref: disputes.chain_link_id > chain_links.id
+Ref: disputes.opened_by > participants.id
+Ref: disputes.responsible_arbiter_id > participants.id
+Ref: disputes.parent_dispute_id > disputes.id
+Ref: appeal_votes.dispute_id > disputes.id
+Ref: appeal_votes.arbiter_id > participants.id
+Ref: photos.item_id > items.id
+Ref: photos.chain_link_id > chain_links.id
+Ref: photos.dispute_id > disputes.id
+Ref: photos.uploaded_by > participants.id
+Ref: audit_log.participant_id > participants.id
+Ref: audit_log.role_id > roles.id

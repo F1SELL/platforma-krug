@@ -1,0 +1,1375 @@
+<!doctype html>
+<html lang="ru"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>КРУГ — поиск цепочек и заполненные таблицы</title>
+<link rel="icon" href="data:,">
+<style>
+:root{font-family:system-ui,sans-serif;color:#15352e;background:#eff5f2;scroll-padding-top:10rem}
+*{box-sizing:border-box}body{margin:0}main{width:min(100%,1540px);margin:auto;padding:32px clamp(16px,3vw,48px) 64px}
+h1{margin:0;font-size:clamp(2rem,5vw,3.3rem);line-height:1.06}h2{margin:2.35rem 0 .65rem;font-size:clamp(1.35rem,3.5vw,1.9rem)}
+p{max-width:90ch;line-height:1.55;margin:.5rem 0 .8rem}a{color:#096554;text-underline-offset:.18em}
+a:focus-visible,summary:focus-visible,[tabindex="0"]:focus-visible{outline:2px solid #087a65;outline-offset:3px}
+nav{display:flex;flex-wrap:wrap;gap:7px;margin:12px 0 20px}
+nav a{border:1px solid #bbcec5;border-radius:5px;padding:5px 9px;text-decoration:none}
+nav a:hover,.schema dd a:hover{background:#dcece4}
+.scenarios{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr));gap:12px;margin-top:16px}
+.scenarios article,.db,.schema,.query{background:#fff;border:1px solid #c7d8d0;border-radius:8px}
+.scenarios article{padding:14px 16px}.scenarios h3{margin:0;font-size:1.04rem}.scenarios p{margin:.55rem 0}
+.path{font-weight:650}.status{font-size:.77rem;display:inline-block;padding:2px 6px;border-radius:4px;background:#e3eee9;color:#25554a}
+.cancelled{background:#f5e9da;color:#704513}.legend{color:#42645b;font-size:.93rem}
+figure{margin:0}.tree-frame{overflow:auto;border:1px solid #c7d8d0;border-radius:8px;background:#f3f7f5}
+.tree-frame svg{display:block;width:100%;min-width:1160px;height:auto}
+.tree-frame a:hover text,.tree-frame a:focus text{fill:#003b2c;font-size:17px}
+figcaption{margin:9px 0 0;line-height:1.6;font-size:.91rem;color:#3b5e54}
+details summary{cursor:pointer}.schema,.query{padding:12px 15px;margin:14px 0}
+.schema dl{margin:12px 0;display:grid;grid-template-columns:minmax(max-content,1fr) 3fr;gap:0}
+.schema dt,.schema dd{border-top:1px solid #d9e7e0;margin:0;padding:6px 9px;overflow-wrap:anywhere}
+.schema dt>a{font-weight:600}.schema dd a{display:inline-block;margin-right:.65rem}
+.query pre{overflow:auto;background:#f3f7f5;border-radius:5px;padding:12px;margin-bottom:0}
+#rowlinks{position:sticky;z-index:3;top:0;background:#e4f1eb;border:1px solid #b6d1c5;border-radius:0 0 8px 8px;
+  box-shadow:0 4px 12px #173d2913;padding:8px 12px;max-height:9.5rem;overflow:auto;font-size:.88rem}
+#rowlinks h2{font-size:.98rem;margin:0 0 .3rem}#rowlinks ul{list-style:none;display:flex;gap:4px 12px;flex-wrap:wrap;padding:0;margin:3px 0}
+#rowlinks .relation-list{margin-top:4px}#rowlinks .relation-list strong{display:block}
+.db{margin:12px 0 21px}.db h3{margin:0;padding:12px 14px;font-size:1rem;display:flex;align-items:baseline;gap:.65rem;flex-wrap:wrap}
+.db h3 code{color:#46645a}.db h3 span{margin-left:auto;color:#526d63;font-weight:400;font-size:.85rem}
+.table-note{margin:0;padding:0 14px 9px;font-size:.9rem;color:#3e5f54}
+.table-scroll{overflow:auto;border-radius:0 0 7px 7px}table{border-collapse:collapse;width:100%;font-size:.88rem}
+th,td{text-align:left;padding:8px 11px;white-space:nowrap;border-bottom:1px solid #dce8e2}
+td:first-child,th:first-child{position:sticky;left:0;box-shadow:1px 0 #d5e4dc}
+td:first-child{background:inherit}
+th{background:#163b33;color:white;font-family:monospace}th small{display:block;color:#c1e4d6;margin-top:2px}
+tbody tr{background:#fff}tbody tr:nth-child(even){background:#f4f8f6}tbody tr:hover{background:#edf7f1}
+tbody tr.related{background:#dff1e9}tbody tr:target{background:#c9ebdd;outline:2px solid #087a65;outline-offset:-2px}
+.null{color:#536b60;font-family:monospace}.fk{font-weight:650}td details code{display:block;max-width:280px;white-space:normal;overflow-wrap:anywhere}
+footer{margin-top:2.5rem;padding-top:.7rem;border-top:1px solid #bdcfc8;font-size:.91rem}
+@media(max-width:620px){main{padding-top:22px}.schema dl{display:block}.schema dd{border-top:0;padding-top:0}#rowlinks{max-height:8rem}}
+</style>
+</head><body><main>
+<header>
+<h1>Как «КРУГ» находит обмен</h1>
+<p>Четыре вещи, пять возможных звеньев и два предложения. Проследите путь от желания в каталоге до конкретных строк цепочки и передачи вещи.</p>
+<nav aria-label="Разделы страницы"><a href="#overview">Предложения 501 и 502</a><a href="#search-tree">Дерево поиска</a>
+<a href="#schema">Карта таблиц</a><a class="" href="#catalog">Участники и каталог</a>
+<a class="" href="#matching">Подбор и согласование</a>
+<a class="" href="#delivery">Приёмка и доставка</a>
+<a class="" href="#control">Расчёты, споры и аудит</a></nav>
+</header>
+<div id="rowlinks" aria-live="polite" hidden></div>
+<section id="overview">
+<h2>Два предложения из одной исходной вещи</h2>
+<p>Аня предлагает <a href="#items-101">куртку 101</a>. Она готова получить
+<a href="#wishes-201">конкретные наушники</a> или <a href="#wishes-202">настольную игру из категории</a>.
+Стрелка читается как «что предлагают → что хотят получить».</p>
+<div class="scenarios">
+<article><h3><a href="#exchange_chains-501">Цепочка 501</a> <span class="status cancelled">Отменена</span></h3>
+<p class="path"><a href="#items-101">101 Куртка</a> → <a href="#items-102">102 Наушники</a> →
+<a href="#items-103">103 Рюкзак</a> → <a href="#items-101">101</a></p>
+<p>Звенья <a href="#chain_links-501_417">417</a>, <a href="#chain_links-501_432">432</a> и
+<a href="#chain_links-501_405">405</a> остались в истории. После <a href="#chain_participants-501_2">отказа Бориса</a>
+вещи освободились из резерва.</p>
+</article>
+<article><h3><a href="#exchange_chains-502">Цепочка 502</a> <span class="status">Подтверждена</span></h3>
+<p class="path"><a href="#items-101">101 Куртка</a> → <a href="#items-104">104 Настольная игра</a> →
+<a href="#items-101">101</a></p>
+<p>После повторного подбора создано новое предложение из звеньев <a href="#chain_links-502_489">489</a> и
+<a href="#chain_links-502_462">462</a>. Оба участника согласились, поэтому созданы <a href="#transfers">две передачи</a>.
+Выдача ещё впереди.</p>
+</article>
+</div>
+<details class="query"><summary>Как восстановить цикл по строкам базы</summary>
+<p>Для 501 из <code>chain_links</code> берём только три звена этого предложения. Первую вещь выбираем для показа.
+После <a href="#possible_links-417">417</a> мы на вещи 102, значит ищем звено, в котором предлагают 102.
+Это <a href="#possible_links-432">432</a>. Из него попадаем на 103, а <a href="#possible_links-405">405</a>
+возвращает к 101. Состав хранится без порядковых номеров.</p>
+<pre><code>SELECT possible_link_id, offered_item_id, desired_item_id
+FROM v_chain_links
+WHERE chain_id = 501;</code></pre>
+</details>
+</section>
+<section id="search-tree">
+<h2>Дерево поиска замкнутых вариантов</h2>
+<p>Когда куртка становится доступной после модерации или её резерв снимается, система ищет для неё подходящие обмены.
+На каждом шаге проверяются желание владельца и допуск в 20 баллов между оценками вещей. Из одной вещи может выходить
+несколько звеньев. Поиск продолжает каждую ветку отдельно. Запуск от 101 находит циклы с курткой. Для обменов, где куртки нет, нужны другие стартовые вещи.</p>
+<figure>
+<div class="tree-frame" tabindex="0" aria-label="Дерево поиска с горизонтальной прокруткой"><svg xmlns="http://www.w3.org/2000/svg" width="2772" height="935" viewBox="0 0 2772 935" role="img" aria-labelledby="title desc">
+<title id="title">Дерево поиска замкнутого обмена</title>
+<desc id="desc">Корень — куртка 101. Круги — вещи, стрелки — возможные звенья. Ветка замыкается при возврате к 101, а повтор другой вещи останавливает поиск.</desc>
+<rect width="2772" height="935" fill="#f3f7f5"/>
+<g font-family="Arial, sans-serif" fill="#15352e">
+<text x="38" y="45" font-size="34" fill="#15352e" text-anchor="start" font-weight="700">Дерево поиска обмена для куртки 101</text>
+<text x="39" y="76" font-size="20" fill="#15352e" text-anchor="start">12 учебных вещей · допуск 20 баллов · 5 замкнутых вариантов</text>
+<text x="39" y="108" font-size="17" fill="#15352e" text-anchor="start">Каждая стрелка — возможное звено: владелец верхней вещи хочет получить нижнюю.</text>
+<text x="2734" y="76" font-size="19" fill="#0b7b5b" text-anchor="end" font-weight="700">Зелёная ветка — выбранный обмен</text>
+<path d="M1491.0,192 V214 H756.0 V247" fill="none" stroke="#0b7b5b" stroke-width="3" stroke-linejoin="round"/>
+<path d="M756.0,252 l-5,-8 h10 Z" fill="#0b7b5b"/>
+<a href="#possible_links-417" aria-label="Открыть звено 417"><text x="766.0" y="245" font-size="14" fill="#0b7b5b" text-anchor="start" font-weight="700" text-decoration="underline">417</text></a>
+<path d="M1491.0,192 V214 H1491.0 V247" fill="none" stroke="#91aaa1" stroke-width="1.7" stroke-linejoin="round"/>
+<path d="M1491.0,252 l-5,-8 h10 Z" fill="#91aaa1"/>
+<a href="#possible_links-489" aria-label="Открыть звено 489"><text x="1501.0" y="245" font-size="14" fill="#526963" text-anchor="start" font-weight="700" text-decoration="underline">489</text></a>
+<path d="M1491.0,192 V214 H2226.0 V247" fill="none" stroke="#91aaa1" stroke-width="1.7" stroke-linejoin="round"/>
+<path d="M2226.0,252 l-5,-8 h10 Z" fill="#91aaa1"/>
+<text x="2236.0" y="245" font-size="14" fill="#526963" text-anchor="start" font-weight="700">811</text>
+<path d="M756.0,316 V338 H336.0 V371" fill="none" stroke="#0b7b5b" stroke-width="3" stroke-linejoin="round"/>
+<path d="M336.0,376 l-5,-8 h10 Z" fill="#0b7b5b"/>
+<a href="#possible_links-432" aria-label="Открыть звено 432"><text x="346.0" y="369" font-size="14" fill="#0b7b5b" text-anchor="start" font-weight="700" text-decoration="underline">432</text></a>
+<path d="M756.0,316 V338 H861.0 V371" fill="none" stroke="#91aaa1" stroke-width="1.7" stroke-linejoin="round"/>
+<path d="M861.0,376 l-5,-8 h10 Z" fill="#91aaa1"/>
+<text x="871.0" y="369" font-size="14" fill="#526963" text-anchor="start" font-weight="700">812</text>
+<path d="M756.0,316 V338 H1176 V371" fill="none" stroke="#91aaa1" stroke-width="1.7" stroke-linejoin="round"/>
+<path d="M1176,376 l-5,-8 h10 Z" fill="#91aaa1"/>
+<text x="1186" y="369" font-size="14" fill="#526963" text-anchor="start" font-weight="700">813</text>
+<path d="M336.0,440 V462 H126 V495" fill="none" stroke="#0b7b5b" stroke-width="3" stroke-linejoin="round"/>
+<path d="M126,500 l-5,-8 h10 Z" fill="#0b7b5b"/>
+<a href="#possible_links-405" aria-label="Открыть звено 405"><text x="136" y="493" font-size="14" fill="#0b7b5b" text-anchor="start" font-weight="700" text-decoration="underline">405</text></a>
+<path d="M336.0,440 V462 H336.0 V495" fill="none" stroke="#91aaa1" stroke-width="1.7" stroke-linejoin="round"/>
+<path d="M336.0,500 l-5,-8 h10 Z" fill="#91aaa1"/>
+<text x="346.0" y="493" font-size="14" fill="#526963" text-anchor="start" font-weight="700">814</text>
+<path d="M336.0,440 V462 H546.0 V495" fill="none" stroke="#91aaa1" stroke-width="1.7" stroke-linejoin="round"/>
+<path d="M546.0,500 l-5,-8 h10 Z" fill="#91aaa1"/>
+<text x="556.0" y="493" font-size="14" fill="#526963" text-anchor="start" font-weight="700">815</text>
+<path d="M336.0,564 L336,619" fill="none" stroke="#91aaa1" stroke-width="1.7" stroke-linejoin="round"/>
+<path d="M336,624 l-5,-8 h10 Z" fill="#91aaa1"/>
+<text x="346" y="617" font-size="14" fill="#526963" text-anchor="start" font-weight="700">823</text>
+<path d="M546.0,564 L546,619" fill="none" stroke="#91aaa1" stroke-width="1.7" stroke-linejoin="round"/>
+<path d="M546,624 l-5,-8 h10 Z" fill="#91aaa1"/>
+<text x="556" y="617" font-size="14" fill="#526963" text-anchor="start" font-weight="700">824</text>
+<path d="M861.0,440 V462 H756.0 V495" fill="none" stroke="#91aaa1" stroke-width="1.7" stroke-linejoin="round"/>
+<path d="M756.0,500 l-5,-8 h10 Z" fill="#91aaa1"/>
+<text x="766.0" y="493" font-size="14" fill="#526963" text-anchor="start" font-weight="700">817</text>
+<path d="M861.0,440 V462 H966 V495" fill="none" stroke="#91aaa1" stroke-width="1.7" stroke-linejoin="round"/>
+<path d="M966,500 l-5,-8 h10 Z" fill="#91aaa1"/>
+<text x="976" y="493" font-size="14" fill="#526963" text-anchor="start" font-weight="700">818</text>
+<path d="M756.0,564 L756,619" fill="none" stroke="#91aaa1" stroke-width="1.7" stroke-linejoin="round"/>
+<path d="M756,624 l-5,-8 h10 Z" fill="#91aaa1"/>
+<text x="766" y="617" font-size="14" fill="#526963" text-anchor="start" font-weight="700">822</text>
+<path d="M1491.0,316 V338 H1386 V371" fill="none" stroke="#91aaa1" stroke-width="1.7" stroke-linejoin="round"/>
+<path d="M1386,376 l-5,-8 h10 Z" fill="#91aaa1"/>
+<a href="#possible_links-462" aria-label="Открыть звено 462"><text x="1396" y="369" font-size="14" fill="#526963" text-anchor="start" font-weight="700" text-decoration="underline">462</text></a>
+<path d="M1491.0,316 V338 H1596.0 V371" fill="none" stroke="#91aaa1" stroke-width="1.7" stroke-linejoin="round"/>
+<path d="M1596.0,376 l-5,-8 h10 Z" fill="#91aaa1"/>
+<text x="1606.0" y="369" font-size="14" fill="#526963" text-anchor="start" font-weight="700">816</text>
+<path d="M1596.0,440 L1596,495" fill="none" stroke="#91aaa1" stroke-width="1.7" stroke-linejoin="round"/>
+<path d="M1596,500 l-5,-8 h10 Z" fill="#91aaa1"/>
+<text x="1606" y="493" font-size="14" fill="#526963" text-anchor="start" font-weight="700">824</text>
+<path d="M2226.0,316 V338 H1806 V371" fill="none" stroke="#91aaa1" stroke-width="1.7" stroke-linejoin="round"/>
+<path d="M1806,376 l-5,-8 h10 Z" fill="#91aaa1"/>
+<text x="1816" y="369" font-size="14" fill="#526963" text-anchor="start" font-weight="700">819</text>
+<path d="M2226.0,316 V338 H2226.0 V371" fill="none" stroke="#91aaa1" stroke-width="1.7" stroke-linejoin="round"/>
+<path d="M2226.0,376 l-5,-8 h10 Z" fill="#91aaa1"/>
+<text x="2236.0" y="369" font-size="14" fill="#526963" text-anchor="start" font-weight="700">820</text>
+<path d="M2226.0,316 V338 H2646.0 V371" fill="none" stroke="#91aaa1" stroke-width="1.7" stroke-linejoin="round"/>
+<path d="M2646.0,376 l-5,-8 h10 Z" fill="#91aaa1"/>
+<text x="2656.0" y="369" font-size="14" fill="#526963" text-anchor="start" font-weight="700">821</text>
+<path d="M2226.0,440 L2226.0,495" fill="none" stroke="#91aaa1" stroke-width="1.7" stroke-linejoin="round"/>
+<path d="M2226.0,500 l-5,-8 h10 Z" fill="#91aaa1"/>
+<text x="2236.0" y="493" font-size="14" fill="#526963" text-anchor="start" font-weight="700">823</text>
+<path d="M2226.0,564 V586 H2016 V619" fill="none" stroke="#91aaa1" stroke-width="1.7" stroke-linejoin="round"/>
+<path d="M2016,624 l-5,-8 h10 Z" fill="#91aaa1"/>
+<a href="#possible_links-405" aria-label="Открыть звено 405"><text x="2026" y="617" font-size="14" fill="#526963" text-anchor="start" font-weight="700" text-decoration="underline">405</text></a>
+<path d="M2226.0,564 V586 H2226 V619" fill="none" stroke="#91aaa1" stroke-width="1.7" stroke-linejoin="round"/>
+<path d="M2226,624 l-5,-8 h10 Z" fill="#91aaa1"/>
+<text x="2236" y="617" font-size="14" fill="#526963" text-anchor="start" font-weight="700">814</text>
+<path d="M2226.0,564 V586 H2436.0 V619" fill="none" stroke="#91aaa1" stroke-width="1.7" stroke-linejoin="round"/>
+<path d="M2436.0,624 l-5,-8 h10 Z" fill="#91aaa1"/>
+<text x="2446.0" y="617" font-size="14" fill="#526963" text-anchor="start" font-weight="700">815</text>
+<path d="M2436.0,688 L2436,743" fill="none" stroke="#91aaa1" stroke-width="1.7" stroke-linejoin="round"/>
+<path d="M2436,748 l-5,-8 h10 Z" fill="#91aaa1"/>
+<text x="2446" y="741" font-size="14" fill="#526963" text-anchor="start" font-weight="700">824</text>
+<path d="M2646.0,440 L2646,495" fill="none" stroke="#91aaa1" stroke-width="1.7" stroke-linejoin="round"/>
+<path d="M2646,500 l-5,-8 h10 Z" fill="#91aaa1"/>
+<text x="2656" y="493" font-size="14" fill="#526963" text-anchor="start" font-weight="700">824</text>
+<g><title>101</title><circle cx="1491.0" cy="160" r="31" fill="#164735" stroke="#0b7b5b" stroke-width="2"/>
+<text x="1491.0" y="167" font-size="20" fill="#ffffff" text-anchor="middle" font-weight="700">101</text>
+<text x="1530.0" y="164" font-size="16" fill="#15352e" text-anchor="start" font-weight="700">Куртка</text>
+</g>
+<g><title>101 → 102</title><circle cx="756.0" cy="284" r="31" fill="#d8f1e6" stroke="#0b7b5b" stroke-width="2"/>
+<text x="756.0" y="291" font-size="20" fill="#0b7b5b" text-anchor="middle" font-weight="700">102</text>
+<text x="795.0" y="288" font-size="16" fill="#15352e" text-anchor="start" font-weight="700">Наушники</text>
+</g>
+<g><title>101 → 102 → 103</title><circle cx="336.0" cy="408" r="31" fill="#d8f1e6" stroke="#0b7b5b" stroke-width="2"/>
+<text x="336.0" y="415" font-size="20" fill="#0b7b5b" text-anchor="middle" font-weight="700">103</text>
+<text x="375.0" y="412" font-size="16" fill="#15352e" text-anchor="start" font-weight="700">Рюкзак</text>
+</g>
+<g><title>101 → 102 → 103 → 101</title><circle cx="126" cy="532" r="31" fill="#d8f1e6" stroke="#0b7b5b" stroke-width="2"/>
+<text x="126" y="539" font-size="20" fill="#0b7b5b" text-anchor="middle" font-weight="700">101</text>
+<text x="126" y="581" font-size="16" fill="#15352e" text-anchor="middle" font-weight="700">Куртка</text>
+<text x="126" y="603" font-size="15" fill="#0b7b5b" text-anchor="middle" font-weight="700">Выбранный цикл</text>
+<text x="126" y="622" font-size="13" fill="#0b7b5b" text-anchor="middle">Вернулись к старту 101</text>
+</g>
+<g><title>101 → 102 → 103 → 109</title><circle cx="336.0" cy="532" r="31" fill="#fefffe" stroke="#748c85" stroke-width="2"/>
+<text x="336.0" y="539" font-size="20" fill="#748c85" text-anchor="middle" font-weight="700">109</text>
+<text x="375.0" y="536" font-size="16" fill="#15352e" text-anchor="start" font-weight="700">Пальто</text>
+</g>
+<g><title>101 → 102 → 103 → 109 → 103</title><circle cx="336" cy="656" r="31" fill="#fbefd9" stroke="#996321" stroke-width="2"/>
+<text x="336" y="663" font-size="20" fill="#996321" text-anchor="middle" font-weight="700">103</text>
+<text x="336" y="705" font-size="16" fill="#15352e" text-anchor="middle" font-weight="700">Рюкзак</text>
+<text x="336" y="727" font-size="15" fill="#996321" text-anchor="middle" font-weight="700">Ветка остановлена</text>
+<text x="336" y="746" font-size="13" fill="#996321" text-anchor="middle">103 уже был на этой ветке</text>
+</g>
+<g><title>101 → 102 → 103 → 111</title><circle cx="546.0" cy="532" r="31" fill="#fefffe" stroke="#748c85" stroke-width="2"/>
+<text x="546.0" y="539" font-size="20" fill="#748c85" text-anchor="middle" font-weight="700">111</text>
+<text x="585.0" y="536" font-size="16" fill="#15352e" text-anchor="start" font-weight="700">Парка</text>
+</g>
+<g><title>101 → 102 → 103 → 111 → 112</title><circle cx="546" cy="656" r="31" fill="#fbefd9" stroke="#996321" stroke-width="2"/>
+<text x="546" y="663" font-size="20" fill="#996321" text-anchor="middle" font-weight="700">112</text>
+<text x="546" y="705" font-size="16" fill="#15352e" text-anchor="middle" font-weight="700">Ноутбук</text>
+<text x="546" y="727" font-size="15" fill="#996321" text-anchor="middle" font-weight="700">Тупик</text>
+<text x="546" y="746" font-size="13" fill="#996321" text-anchor="middle">Разница оценок выше допуска</text>
+</g>
+<g><title>101 → 102 → 105</title><circle cx="861.0" cy="408" r="31" fill="#fefffe" stroke="#748c85" stroke-width="2"/>
+<text x="861.0" y="415" font-size="20" fill="#748c85" text-anchor="middle" font-weight="700">105</text>
+<text x="900.0" y="412" font-size="16" fill="#15352e" text-anchor="start" font-weight="700">Рюкзак 20 л</text>
+</g>
+<g><title>101 → 102 → 105 → 108</title><circle cx="756.0" cy="532" r="31" fill="#fefffe" stroke="#748c85" stroke-width="2"/>
+<text x="756.0" y="539" font-size="20" fill="#748c85" text-anchor="middle" font-weight="700">108</text>
+<text x="795.0" y="536" font-size="16" fill="#15352e" text-anchor="start" font-weight="700">Книга «Атлас»</text>
+</g>
+<g><title>101 → 102 → 105 → 108 → 101</title><circle cx="756" cy="656" r="31" fill="#e3eff4" stroke="#2d677e" stroke-width="2"/>
+<text x="756" y="663" font-size="20" fill="#2d677e" text-anchor="middle" font-weight="700">101</text>
+<text x="756" y="705" font-size="16" fill="#15352e" text-anchor="middle" font-weight="700">Куртка</text>
+<text x="756" y="727" font-size="15" fill="#2d677e" text-anchor="middle" font-weight="700">Цикл найден</text>
+<text x="756" y="746" font-size="13" fill="#2d677e" text-anchor="middle">Вернулись к старту 101</text>
+</g>
+<g><title>101 → 102 → 105 → 110</title><circle cx="966" cy="532" r="31" fill="#fbefd9" stroke="#996321" stroke-width="2"/>
+<text x="966" y="539" font-size="20" fill="#996321" text-anchor="middle" font-weight="700">110</text>
+<text x="966" y="581" font-size="16" fill="#15352e" text-anchor="middle" font-weight="700">Книга «Море»</text>
+<text x="966" y="603" font-size="15" fill="#996321" text-anchor="middle" font-weight="700">Тупик</text>
+<text x="966" y="622" font-size="13" fill="#996321" text-anchor="middle">Нет подходящей вещи</text>
+</g>
+<g><title>101 → 102 → 107</title><circle cx="1176" cy="408" r="31" fill="#fbefd9" stroke="#996321" stroke-width="2"/>
+<text x="1176" y="415" font-size="20" fill="#996321" text-anchor="middle" font-weight="700">107</text>
+<text x="1176" y="457" font-size="16" fill="#15352e" text-anchor="middle" font-weight="700">Рюкзак 25 л</text>
+<text x="1176" y="479" font-size="15" fill="#996321" text-anchor="middle" font-weight="700">Тупик</text>
+<text x="1176" y="498" font-size="13" fill="#996321" text-anchor="middle">Нет подходящей вещи</text>
+</g>
+<g><title>101 → 104</title><circle cx="1491.0" cy="284" r="31" fill="#fefffe" stroke="#748c85" stroke-width="2"/>
+<text x="1491.0" y="291" font-size="20" fill="#748c85" text-anchor="middle" font-weight="700">104</text>
+<text x="1530.0" y="288" font-size="16" fill="#15352e" text-anchor="start" font-weight="700">Игра «Космос»</text>
+</g>
+<g><title>101 → 104 → 101</title><circle cx="1386" cy="408" r="31" fill="#e3eff4" stroke="#2d677e" stroke-width="2"/>
+<text x="1386" y="415" font-size="20" fill="#2d677e" text-anchor="middle" font-weight="700">101</text>
+<text x="1386" y="457" font-size="16" fill="#15352e" text-anchor="middle" font-weight="700">Куртка</text>
+<text x="1386" y="479" font-size="15" fill="#2d677e" text-anchor="middle" font-weight="700">Цикл найден</text>
+<text x="1386" y="498" font-size="13" fill="#2d677e" text-anchor="middle">Вернулись к старту 101</text>
+</g>
+<g><title>101 → 104 → 111</title><circle cx="1596.0" cy="408" r="31" fill="#fefffe" stroke="#748c85" stroke-width="2"/>
+<text x="1596.0" y="415" font-size="20" fill="#748c85" text-anchor="middle" font-weight="700">111</text>
+<text x="1635.0" y="412" font-size="16" fill="#15352e" text-anchor="start" font-weight="700">Парка</text>
+</g>
+<g><title>101 → 104 → 111 → 112</title><circle cx="1596" cy="532" r="31" fill="#fbefd9" stroke="#996321" stroke-width="2"/>
+<text x="1596" y="539" font-size="20" fill="#996321" text-anchor="middle" font-weight="700">112</text>
+<text x="1596" y="581" font-size="16" fill="#15352e" text-anchor="middle" font-weight="700">Ноутбук</text>
+<text x="1596" y="603" font-size="15" fill="#996321" text-anchor="middle" font-weight="700">Тупик</text>
+<text x="1596" y="622" font-size="13" fill="#996321" text-anchor="middle">Разница оценок выше допуска</text>
+</g>
+<g><title>101 → 106</title><circle cx="2226.0" cy="284" r="31" fill="#fefffe" stroke="#748c85" stroke-width="2"/>
+<text x="2226.0" y="291" font-size="20" fill="#748c85" text-anchor="middle" font-weight="700">106</text>
+<text x="2265.0" y="288" font-size="16" fill="#15352e" text-anchor="start" font-weight="700">Игра «Остров»</text>
+</g>
+<g><title>101 → 106 → 101</title><circle cx="1806" cy="408" r="31" fill="#e3eff4" stroke="#2d677e" stroke-width="2"/>
+<text x="1806" y="415" font-size="20" fill="#2d677e" text-anchor="middle" font-weight="700">101</text>
+<text x="1806" y="457" font-size="16" fill="#15352e" text-anchor="middle" font-weight="700">Куртка</text>
+<text x="1806" y="479" font-size="15" fill="#2d677e" text-anchor="middle" font-weight="700">Цикл найден</text>
+<text x="1806" y="498" font-size="13" fill="#2d677e" text-anchor="middle">Вернулись к старту 101</text>
+</g>
+<g><title>101 → 106 → 109</title><circle cx="2226.0" cy="408" r="31" fill="#fefffe" stroke="#748c85" stroke-width="2"/>
+<text x="2226.0" y="415" font-size="20" fill="#748c85" text-anchor="middle" font-weight="700">109</text>
+<text x="2265.0" y="412" font-size="16" fill="#15352e" text-anchor="start" font-weight="700">Пальто</text>
+</g>
+<g><title>101 → 106 → 109 → 103</title><circle cx="2226.0" cy="532" r="31" fill="#fefffe" stroke="#748c85" stroke-width="2"/>
+<text x="2226.0" y="539" font-size="20" fill="#748c85" text-anchor="middle" font-weight="700">103</text>
+<text x="2265.0" y="536" font-size="16" fill="#15352e" text-anchor="start" font-weight="700">Рюкзак</text>
+</g>
+<g><title>101 → 106 → 109 → 103 → 101</title><circle cx="2016" cy="656" r="31" fill="#e3eff4" stroke="#2d677e" stroke-width="2"/>
+<text x="2016" y="663" font-size="20" fill="#2d677e" text-anchor="middle" font-weight="700">101</text>
+<text x="2016" y="705" font-size="16" fill="#15352e" text-anchor="middle" font-weight="700">Куртка</text>
+<text x="2016" y="727" font-size="15" fill="#2d677e" text-anchor="middle" font-weight="700">Цикл найден</text>
+<text x="2016" y="746" font-size="13" fill="#2d677e" text-anchor="middle">Вернулись к старту 101</text>
+</g>
+<g><title>101 → 106 → 109 → 103 → 109</title><circle cx="2226" cy="656" r="31" fill="#fbefd9" stroke="#996321" stroke-width="2"/>
+<text x="2226" y="663" font-size="20" fill="#996321" text-anchor="middle" font-weight="700">109</text>
+<text x="2226" y="705" font-size="16" fill="#15352e" text-anchor="middle" font-weight="700">Пальто</text>
+<text x="2226" y="727" font-size="15" fill="#996321" text-anchor="middle" font-weight="700">Ветка остановлена</text>
+<text x="2226" y="746" font-size="13" fill="#996321" text-anchor="middle">109 уже был на этой ветке</text>
+</g>
+<g><title>101 → 106 → 109 → 103 → 111</title><circle cx="2436.0" cy="656" r="31" fill="#fefffe" stroke="#748c85" stroke-width="2"/>
+<text x="2436.0" y="663" font-size="20" fill="#748c85" text-anchor="middle" font-weight="700">111</text>
+<text x="2475.0" y="660" font-size="16" fill="#15352e" text-anchor="start" font-weight="700">Парка</text>
+</g>
+<g><title>101 → 106 → 109 → 103 → 111 → 112</title><circle cx="2436" cy="780" r="31" fill="#fbefd9" stroke="#996321" stroke-width="2"/>
+<text x="2436" y="787" font-size="20" fill="#996321" text-anchor="middle" font-weight="700">112</text>
+<text x="2436" y="829" font-size="16" fill="#15352e" text-anchor="middle" font-weight="700">Ноутбук</text>
+<text x="2436" y="851" font-size="15" fill="#996321" text-anchor="middle" font-weight="700">Тупик</text>
+<text x="2436" y="870" font-size="13" fill="#996321" text-anchor="middle">Разница оценок выше допуска</text>
+</g>
+<g><title>101 → 106 → 111</title><circle cx="2646.0" cy="408" r="31" fill="#fefffe" stroke="#748c85" stroke-width="2"/>
+<text x="2646.0" y="415" font-size="20" fill="#748c85" text-anchor="middle" font-weight="700">111</text>
+<text x="2685.0" y="412" font-size="16" fill="#15352e" text-anchor="start" font-weight="700">Парка</text>
+</g>
+<g><title>101 → 106 → 111 → 112</title><circle cx="2646" cy="532" r="31" fill="#fbefd9" stroke="#996321" stroke-width="2"/>
+<text x="2646" y="539" font-size="20" fill="#996321" text-anchor="middle" font-weight="700">112</text>
+<text x="2646" y="581" font-size="16" fill="#15352e" text-anchor="middle" font-weight="700">Ноутбук</text>
+<text x="2646" y="603" font-size="15" fill="#996321" text-anchor="middle" font-weight="700">Тупик</text>
+<text x="2646" y="622" font-size="13" fill="#996321" text-anchor="middle">Разница оценок выше допуска</text>
+</g>
+<text x="38" y="911" font-size="19" fill="#0b7b5b" text-anchor="start" font-weight="700">Выбранный маршрут   101 → 102 → 103 → 101   ·   звенья 417, 432, 405</text>
+</g></svg></div>
+<figcaption>
+<a href="Большое дерево поиска обмена.svg">Открыть дерево в полном размере</a>.
+Возврат к 101 замыкает ветку. Тупик или повтор другой вещи останавливает её.
+Зелёная ветка показывает вариант, выбранный для предложения 501. Другие найденные циклы остаются кандидатами.
+</figcaption>
+</figure>
+<p class="legend">Дерево показывает расширенный каталог из 12 вещей. В таблицах ниже загружен сценарий с четырьмя вещами.
+Подчёркнутые номера в дереве открывают пять общих звеньев. Остальные номера относятся к расширенному примеру.</p>
+</section>
+<section id="schema"><h2>Заполненные таблицы PostgreSQL</h2>
+<p>Нажмите на значение внешнего ключа, чтобы перейти к строке. Панель выбранной записи показывает все её ссылки, включая
+составные ключи, и записи, которые на неё ссылаются. PK — первичный ключ, FK — внешний ключ, NULL — значение отсутствует.</p>
+<details class="schema"><summary>Карта таблиц и внешних ключей</summary><dl><dt><a class="" href="#participants">participants</a></dt><dd><a class="" href="#pickup_points">pickup_points</a></dd><dt><a class="" href="#roles">roles</a></dt><dd>Без внешних ключей</dd><dt><a class="" href="#participant_roles">participant_roles</a></dt><dd><a class="" href="#participants">participants</a><a class="" href="#roles">roles</a></dd><dt><a class="" href="#participant_email_verifications">participant_email_verifications</a></dt><dd><a class="" href="#participants">participants</a></dd><dt><a class="" href="#categories">categories</a></dt><dd><a class="" href="#categories">categories</a></dd><dt><a class="" href="#items">items</a></dt><dd><a class="" href="#categories">categories</a><a class="" href="#participants">participants</a></dd><dt><a class="" href="#wishes">wishes</a></dt><dd><a class="" href="#categories">categories</a><a class="" href="#items">items</a></dd><dt><a class="" href="#possible_links">possible_links</a></dt><dd><a class="" href="#items">items</a><a class="" href="#wishes">wishes</a></dd><dt><a class="" href="#exchange_chains">exchange_chains</a></dt><dd>Без внешних ключей</dd><dt><a class="" href="#chain_links">chain_links</a></dt><dd><a class="" href="#exchange_chains">exchange_chains</a><a class="" href="#possible_links">possible_links</a></dd><dt><a class="" href="#chain_participants">chain_participants</a></dt><dd><a class="" href="#exchange_chains">exchange_chains</a><a class="" href="#participants">participants</a></dd><dt><a class="" href="#item_reservations">item_reservations</a></dt><dd><a class="" href="#chain_links">chain_links</a><a class="" href="#possible_links">possible_links</a></dd><dt><a class="" href="#pickup_points">pickup_points</a></dt><dd>Без внешних ключей</dd><dt><a class="" href="#shipments">shipments</a></dt><dd><a class="" href="#pickup_points">pickup_points</a></dd><dt><a class="" href="#transfers">transfers</a></dt><dd><a class="" href="#chain_links">chain_links</a><a class="" href="#chain_participants">chain_participants</a><a class="" href="#items">items</a><a class="" href="#pickup_points">pickup_points</a><a class="" href="#possible_links">possible_links</a><a class="" href="#shipments">shipments</a></dd><dt><a class="" href="#link_intake_records">link_intake_records</a></dt><dd><a class="" href="#participants">participants</a><a class="" href="#transfers">transfers</a></dd><dt><a class="" href="#accounts">accounts</a></dt><dd><a class="" href="#participants">participants</a></dd><dt><a class="" href="#ledger_entries">ledger_entries</a></dt><dd><a class="" href="#accounts">accounts</a><a class="" href="#exchange_chains">exchange_chains</a></dd><dt><a class="" href="#disputes">disputes</a></dt><dd><a class="" href="#disputes">disputes</a><a class="" href="#exchange_chains">exchange_chains</a><a class="" href="#participants">participants</a><a class="" href="#transfers">transfers</a></dd><dt><a class="" href="#appeal_votes">appeal_votes</a></dt><dd><a class="" href="#disputes">disputes</a><a class="" href="#participants">participants</a></dd><dt><a class="" href="#photos">photos</a></dt><dd><a class="" href="#disputes">disputes</a><a class="" href="#items">items</a><a class="" href="#participants">participants</a><a class="" href="#transfers">transfers</a></dd><dt><a class="" href="#audit_log">audit_log</a></dt><dd><a class="" href="#participants">participants</a><a class="" href="#roles">roles</a></dd></dl></details>
+<p><a href="../ER Crow’s Foot — цепочки без версий/00_общая_модель.svg">Открыть общую ER-диаграмму Crow’s Foot</a></p>
+</section>
+<section id="catalog"><h2>Участники и каталог</h2><nav aria-label="Участники и каталог">
+<a class="" href="#participants">participants</a>
+<a class="" href="#roles">roles</a>
+<a class="" href="#participant_roles">participant_roles</a>
+<a class="" href="#participant_email_verifications">participant_email_verifications</a>
+<a class="" href="#categories">categories</a>
+<a class="" href="#items">items</a>
+<a class="" href="#wishes">wishes</a>
+</nav>
+<article class="db" id="participants"><h3>Участники <code>participants</code><span>Строк: 8</span></h3>
+<div class="table-scroll" tabindex="0" aria-label="Участники"><table><thead><tr>
+<th scope="col">id<small>PK</small></th>
+<th scope="col">email</th>
+<th scope="col">phone</th>
+<th scope="col">password_hash</th>
+<th scope="col">full_name</th>
+<th scope="col">email_verified</th>
+<th scope="col">rating</th>
+<th scope="col">default_pickup_point_id<small>FK</small></th>
+<th scope="col">status</th>
+<th scope="col">created_at</th>
+<th scope="col">updated_at</th>
+</tr></thead><tbody>
+<tr id="participants-1">
+<td>1</td>
+<td>anya@example.test</td>
+<td><span class="null">NULL</span></td>
+<td>fixture</td>
+<td>Аня</td>
+<td>true</td>
+<td>0.0</td>
+<td><a class="fk" href="#pickup_points-21">21</a></td>
+<td>ACTIVE</td>
+<td>2026-11-24T09:29:59.459661+03:00</td>
+<td><span class="null">NULL</span></td>
+</tr>
+<tr id="participants-2">
+<td>2</td>
+<td>boris@example.test</td>
+<td><span class="null">NULL</span></td>
+<td>fixture</td>
+<td>Борис</td>
+<td>true</td>
+<td>0.0</td>
+<td><a class="fk" href="#pickup_points-21">21</a></td>
+<td>ACTIVE</td>
+<td>2026-11-24T09:29:59.459661+03:00</td>
+<td><span class="null">NULL</span></td>
+</tr>
+<tr id="participants-3">
+<td>3</td>
+<td>vera@example.test</td>
+<td><span class="null">NULL</span></td>
+<td>fixture</td>
+<td>Вера</td>
+<td>true</td>
+<td>0.0</td>
+<td><a class="fk" href="#pickup_points-21">21</a></td>
+<td>ACTIVE</td>
+<td>2026-11-24T09:29:59.459661+03:00</td>
+<td><span class="null">NULL</span></td>
+</tr>
+<tr id="participants-4">
+<td>4</td>
+<td>gleb@example.test</td>
+<td><span class="null">NULL</span></td>
+<td>fixture</td>
+<td>Глеб</td>
+<td>true</td>
+<td>0.0</td>
+<td><a class="fk" href="#pickup_points-21">21</a></td>
+<td>ACTIVE</td>
+<td>2026-11-24T09:29:59.459661+03:00</td>
+<td><span class="null">NULL</span></td>
+</tr>
+<tr id="participants-5">
+<td>5</td>
+<td>operator@example.test</td>
+<td><span class="null">NULL</span></td>
+<td>fixture</td>
+<td>Оператор</td>
+<td>true</td>
+<td>0.0</td>
+<td><a class="fk" href="#pickup_points-21">21</a></td>
+<td>ACTIVE</td>
+<td>2026-11-24T09:30:46.263418+03:00</td>
+<td><span class="null">NULL</span></td>
+</tr>
+<tr id="participants-6">
+<td>6</td>
+<td>arbiter@example.test</td>
+<td><span class="null">NULL</span></td>
+<td>fixture</td>
+<td>Арбитр</td>
+<td>true</td>
+<td>0.0</td>
+<td><a class="fk" href="#pickup_points-21">21</a></td>
+<td>ACTIVE</td>
+<td>2026-11-24T09:30:46.263418+03:00</td>
+<td><span class="null">NULL</span></td>
+</tr>
+<tr id="participants-7">
+<td>7</td>
+<td>appeal-arbiter@example.test</td>
+<td><span class="null">NULL</span></td>
+<td>fixture</td>
+<td>Арбитр апелляции</td>
+<td>true</td>
+<td>0.0</td>
+<td><a class="fk" href="#pickup_points-21">21</a></td>
+<td>ACTIVE</td>
+<td>2026-11-24T09:30:46.263418+03:00</td>
+<td><span class="null">NULL</span></td>
+</tr>
+<tr id="participants-8">
+<td>8</td>
+<td>new-user@example.test</td>
+<td><span class="null">NULL</span></td>
+<td>fixture</td>
+<td>Новый участник</td>
+<td>false</td>
+<td>0.0</td>
+<td><a class="fk" href="#pickup_points-22">22</a></td>
+<td>ACTIVE</td>
+<td>2026-11-24T09:30:46.263418+03:00</td>
+<td><span class="null">NULL</span></td>
+</tr>
+</tbody></table></div></article>
+<article class="db" id="roles"><h3>Роли <code>roles</code><span>Строк: 3</span></h3>
+<div class="table-scroll" tabindex="0" aria-label="Роли"><table><thead><tr>
+<th scope="col">id<small>PK</small></th>
+<th scope="col">code</th>
+<th scope="col">name</th>
+<th scope="col">description</th>
+</tr></thead><tbody>
+<tr id="roles-1">
+<td>1</td>
+<td>PARTICIPANT</td>
+<td>Участник</td>
+<td><span class="null">NULL</span></td>
+</tr>
+<tr id="roles-2">
+<td>2</td>
+<td>OPERATOR</td>
+<td>Оператор логистики</td>
+<td><span class="null">NULL</span></td>
+</tr>
+<tr id="roles-3">
+<td>3</td>
+<td>ARBITER</td>
+<td>Арбитр</td>
+<td><span class="null">NULL</span></td>
+</tr>
+</tbody></table></div></article>
+<article class="db" id="participant_roles"><h3>Роли участников <code>participant_roles</code><span>Строк: 8</span></h3>
+<div class="table-scroll" tabindex="0" aria-label="Роли участников"><table><thead><tr>
+<th scope="col">participant_id<small>PK · FK</small></th>
+<th scope="col">role_id<small>PK · FK</small></th>
+<th scope="col">assigned_at</th>
+</tr></thead><tbody>
+<tr id="participant_roles-1_1">
+<td><a class="fk" href="#participants-1">1</a></td>
+<td><a class="fk" href="#roles-1">1</a></td>
+<td>2026-11-24T09:30:46.263418+03:00</td>
+</tr>
+<tr id="participant_roles-2_1">
+<td><a class="fk" href="#participants-2">2</a></td>
+<td><a class="fk" href="#roles-1">1</a></td>
+<td>2026-11-24T09:30:46.263418+03:00</td>
+</tr>
+<tr id="participant_roles-3_1">
+<td><a class="fk" href="#participants-3">3</a></td>
+<td><a class="fk" href="#roles-1">1</a></td>
+<td>2026-11-24T09:30:46.263418+03:00</td>
+</tr>
+<tr id="participant_roles-4_1">
+<td><a class="fk" href="#participants-4">4</a></td>
+<td><a class="fk" href="#roles-1">1</a></td>
+<td>2026-11-24T09:30:46.263418+03:00</td>
+</tr>
+<tr id="participant_roles-5_2">
+<td><a class="fk" href="#participants-5">5</a></td>
+<td><a class="fk" href="#roles-2">2</a></td>
+<td>2026-11-24T09:30:46.263418+03:00</td>
+</tr>
+<tr id="participant_roles-6_3">
+<td><a class="fk" href="#participants-6">6</a></td>
+<td><a class="fk" href="#roles-3">3</a></td>
+<td>2026-11-24T09:30:46.263418+03:00</td>
+</tr>
+<tr id="participant_roles-7_3">
+<td><a class="fk" href="#participants-7">7</a></td>
+<td><a class="fk" href="#roles-3">3</a></td>
+<td>2026-11-24T09:30:46.263418+03:00</td>
+</tr>
+<tr id="participant_roles-8_1">
+<td><a class="fk" href="#participants-8">8</a></td>
+<td><a class="fk" href="#roles-1">1</a></td>
+<td>2026-11-24T09:30:46.263418+03:00</td>
+</tr>
+</tbody></table></div></article>
+<article class="db" id="participant_email_verifications"><h3>Подтверждение почты <code>participant_email_verifications</code><span>Строк: 1</span></h3>
+<div class="table-scroll" tabindex="0" aria-label="Подтверждение почты"><table><thead><tr>
+<th scope="col">token_hash<small>PK</small></th>
+<th scope="col">participant_id<small>FK</small></th>
+<th scope="col">created_at</th>
+<th scope="col">expires_at</th>
+<th scope="col">consumed_at</th>
+</tr></thead><tbody>
+<tr id="participant_email_verifications-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa">
+<td>aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa</td>
+<td><a class="fk" href="#participants-8">8</a></td>
+<td>2026-11-24T09:30:46.263418+03:00</td>
+<td>2026-11-25T09:30:46.263418+03:00</td>
+<td><span class="null">NULL</span></td>
+</tr>
+</tbody></table></div></article>
+<article class="db" id="categories"><h3>Категории <code>categories</code><span>Строк: 4</span></h3>
+<div class="table-scroll" tabindex="0" aria-label="Категории"><table><thead><tr>
+<th scope="col">id<small>PK</small></th>
+<th scope="col">parent_category_id<small>FK</small></th>
+<th scope="col">name</th>
+<th scope="col">description</th>
+<th scope="col">is_active</th>
+</tr></thead><tbody>
+<tr id="categories-11">
+<td>11</td>
+<td><span class="null">NULL</span></td>
+<td>Верхняя одежда</td>
+<td><span class="null">NULL</span></td>
+<td>true</td>
+</tr>
+<tr id="categories-12">
+<td>12</td>
+<td><span class="null">NULL</span></td>
+<td>Наушники</td>
+<td><span class="null">NULL</span></td>
+<td>true</td>
+</tr>
+<tr id="categories-13">
+<td>13</td>
+<td><span class="null">NULL</span></td>
+<td>Рюкзаки</td>
+<td><span class="null">NULL</span></td>
+<td>true</td>
+</tr>
+<tr id="categories-14">
+<td>14</td>
+<td><span class="null">NULL</span></td>
+<td>Настольные игры</td>
+<td><span class="null">NULL</span></td>
+<td>true</td>
+</tr>
+</tbody></table></div></article>
+<article class="db" id="items"><h3>Вещи <code>items</code><span>Строк: 4</span></h3>
+<div class="table-scroll" tabindex="0" aria-label="Вещи"><table><thead><tr>
+<th scope="col">id<small>PK</small></th>
+<th scope="col">owner_id<small>FK</small></th>
+<th scope="col">category_id<small>FK</small></th>
+<th scope="col">title</th>
+<th scope="col">description</th>
+<th scope="col">condition</th>
+<th scope="col">declared_value</th>
+<th scope="col">moderated_value</th>
+<th scope="col">exchange_value</th>
+<th scope="col">moderation_status</th>
+<th scope="col">availability_status</th>
+<th scope="col">moderation_comment</th>
+<th scope="col">created_at</th>
+<th scope="col">updated_at</th>
+</tr></thead><tbody>
+<tr id="items-101">
+<td>101</td>
+<td><a class="fk" href="#participants-1">1</a></td>
+<td><a class="fk" href="#categories-11">11</a></td>
+<td>Куртка</td>
+<td><span class="null">NULL</span></td>
+<td>GOOD</td>
+<td>100.0</td>
+<td><span class="null">NULL</span></td>
+<td>100.0</td>
+<td>APPROVED</td>
+<td>AVAILABLE</td>
+<td><span class="null">NULL</span></td>
+<td>2026-11-24T09:29:59.459661+03:00</td>
+<td><span class="null">NULL</span></td>
+</tr>
+<tr id="items-102">
+<td>102</td>
+<td><a class="fk" href="#participants-2">2</a></td>
+<td><a class="fk" href="#categories-12">12</a></td>
+<td>Наушники</td>
+<td><span class="null">NULL</span></td>
+<td>GOOD</td>
+<td>110.0</td>
+<td><span class="null">NULL</span></td>
+<td>110.0</td>
+<td>APPROVED</td>
+<td>AVAILABLE</td>
+<td><span class="null">NULL</span></td>
+<td>2026-11-24T09:29:59.459661+03:00</td>
+<td><span class="null">NULL</span></td>
+</tr>
+<tr id="items-103">
+<td>103</td>
+<td><a class="fk" href="#participants-3">3</a></td>
+<td><a class="fk" href="#categories-13">13</a></td>
+<td>Рюкзак</td>
+<td><span class="null">NULL</span></td>
+<td>GOOD</td>
+<td>115.0</td>
+<td><span class="null">NULL</span></td>
+<td>115.0</td>
+<td>APPROVED</td>
+<td>AVAILABLE</td>
+<td><span class="null">NULL</span></td>
+<td>2026-11-24T09:29:59.459661+03:00</td>
+<td><span class="null">NULL</span></td>
+</tr>
+<tr id="items-104">
+<td>104</td>
+<td><a class="fk" href="#participants-4">4</a></td>
+<td><a class="fk" href="#categories-14">14</a></td>
+<td>Настольная игра</td>
+<td><span class="null">NULL</span></td>
+<td>GOOD</td>
+<td>105.0</td>
+<td><span class="null">NULL</span></td>
+<td>105.0</td>
+<td>APPROVED</td>
+<td>AVAILABLE</td>
+<td><span class="null">NULL</span></td>
+<td>2026-11-24T09:29:59.459661+03:00</td>
+<td><span class="null">NULL</span></td>
+</tr>
+</tbody></table></div></article>
+<article class="db" id="wishes"><h3>Желания <code>wishes</code><span>Строк: 5</span></h3>
+<p class="table-note">Строки 201 и 202 — альтернативы владельца куртки. В 201 выбраны конкретные наушники. В 202 подходит любой допустимый экземпляр выбранной категории.</p>
+<div class="table-scroll" tabindex="0" aria-label="Желания"><table><thead><tr>
+<th scope="col">id<small>PK</small></th>
+<th scope="col">item_id<small>FK</small></th>
+<th scope="col">category_id<small>FK</small></th>
+<th scope="col">target_item_id<small>FK</small></th>
+<th scope="col">desired_condition</th>
+<th scope="col">min_value</th>
+<th scope="col">max_value</th>
+<th scope="col">city</th>
+<th scope="col">accepts_points</th>
+<th scope="col">status</th>
+<th scope="col">created_at</th>
+</tr></thead><tbody>
+<tr id="wishes-201">
+<td>201</td>
+<td><a class="fk" href="#items-101">101</a></td>
+<td><a class="fk" href="#categories-12">12</a></td>
+<td><a class="fk" href="#items-102">102</a></td>
+<td><span class="null">NULL</span></td>
+<td><span class="null">NULL</span></td>
+<td><span class="null">NULL</span></td>
+<td><span class="null">NULL</span></td>
+<td>false</td>
+<td>ACTIVE</td>
+<td>2026-11-24T09:29:59.459661+03:00</td>
+</tr>
+<tr id="wishes-202">
+<td>202</td>
+<td><a class="fk" href="#items-101">101</a></td>
+<td><a class="fk" href="#categories-14">14</a></td>
+<td><span class="null">NULL</span></td>
+<td><span class="null">NULL</span></td>
+<td><span class="null">NULL</span></td>
+<td><span class="null">NULL</span></td>
+<td><span class="null">NULL</span></td>
+<td>false</td>
+<td>ACTIVE</td>
+<td>2026-11-24T09:29:59.459661+03:00</td>
+</tr>
+<tr id="wishes-203">
+<td>203</td>
+<td><a class="fk" href="#items-102">102</a></td>
+<td><a class="fk" href="#categories-13">13</a></td>
+<td><span class="null">NULL</span></td>
+<td><span class="null">NULL</span></td>
+<td><span class="null">NULL</span></td>
+<td><span class="null">NULL</span></td>
+<td><span class="null">NULL</span></td>
+<td>false</td>
+<td>ACTIVE</td>
+<td>2026-11-24T09:29:59.459661+03:00</td>
+</tr>
+<tr id="wishes-204">
+<td>204</td>
+<td><a class="fk" href="#items-103">103</a></td>
+<td><a class="fk" href="#categories-11">11</a></td>
+<td><span class="null">NULL</span></td>
+<td><span class="null">NULL</span></td>
+<td><span class="null">NULL</span></td>
+<td><span class="null">NULL</span></td>
+<td><span class="null">NULL</span></td>
+<td>false</td>
+<td>ACTIVE</td>
+<td>2026-11-24T09:29:59.459661+03:00</td>
+</tr>
+<tr id="wishes-205">
+<td>205</td>
+<td><a class="fk" href="#items-104">104</a></td>
+<td><a class="fk" href="#categories-11">11</a></td>
+<td><span class="null">NULL</span></td>
+<td><span class="null">NULL</span></td>
+<td><span class="null">NULL</span></td>
+<td><span class="null">NULL</span></td>
+<td><span class="null">NULL</span></td>
+<td>false</td>
+<td>ACTIVE</td>
+<td>2026-11-24T09:29:59.459661+03:00</td>
+</tr>
+</tbody></table></div></article>
+</section>
+<section id="matching"><h2>Подбор и согласование</h2><nav aria-label="Подбор и согласование">
+<a class="" href="#possible_links">possible_links</a>
+<a class="" href="#exchange_chains">exchange_chains</a>
+<a class="" href="#chain_links">chain_links</a>
+<a class="" href="#chain_participants">chain_participants</a>
+<a class="" href="#item_reservations">item_reservations</a>
+</nav>
+<article class="db" id="possible_links"><h3>Возможные звенья <code>possible_links</code><span>Строк: 5</span></h3>
+<p class="table-note">По wish_id находим желание и его item_id — предлагаемую вещь. desired_item_id здесь указывает конкретную вещь, которую хотят получить.</p>
+<div class="table-scroll" tabindex="0" aria-label="Возможные звенья"><table><thead><tr>
+<th scope="col">id<small>PK</small></th>
+<th scope="col">wish_id<small>FK</small></th>
+<th scope="col">desired_item_id<small>FK</small></th>
+</tr></thead><tbody>
+<tr id="possible_links-405">
+<td>405</td>
+<td><a class="fk" href="#wishes-204">204</a></td>
+<td><a class="fk" href="#items-101">101</a></td>
+</tr>
+<tr id="possible_links-417">
+<td>417</td>
+<td><a class="fk" href="#wishes-201">201</a></td>
+<td><a class="fk" href="#items-102">102</a></td>
+</tr>
+<tr id="possible_links-432">
+<td>432</td>
+<td><a class="fk" href="#wishes-203">203</a></td>
+<td><a class="fk" href="#items-103">103</a></td>
+</tr>
+<tr id="possible_links-462">
+<td>462</td>
+<td><a class="fk" href="#wishes-205">205</a></td>
+<td><a class="fk" href="#items-101">101</a></td>
+</tr>
+<tr id="possible_links-489">
+<td>489</td>
+<td><a class="fk" href="#wishes-202">202</a></td>
+<td><a class="fk" href="#items-104">104</a></td>
+</tr>
+</tbody></table></div></article>
+<article class="db" id="exchange_chains"><h3>Предложения обмена <code>exchange_chains</code><span>Строк: 2</span></h3>
+<div class="table-scroll" tabindex="0" aria-label="Предложения обмена"><table><thead><tr>
+<th scope="col">id<small>PK</small></th>
+<th scope="col">status</th>
+<th scope="col">value_tolerance</th>
+<th scope="col">created_at</th>
+<th scope="col">confirmation_deadline</th>
+<th scope="col">collection_deadline</th>
+<th scope="col">claim_deadline</th>
+<th scope="col">cancel_reason</th>
+<th scope="col">completed_at</th>
+</tr></thead><tbody>
+<tr id="exchange_chains-501">
+<td>501</td>
+<td>CANCELLED</td>
+<td>20.0</td>
+<td>2026-11-24T09:29:59.462053+03:00</td>
+<td>2026-11-25T09:29:59.462053+03:00</td>
+<td><span class="null">NULL</span></td>
+<td><span class="null">NULL</span></td>
+<td>Борис отказался</td>
+<td><span class="null">NULL</span></td>
+</tr>
+<tr id="exchange_chains-502">
+<td>502</td>
+<td>CONFIRMED</td>
+<td>20.0</td>
+<td>2026-11-24T09:29:59.492501+03:00</td>
+<td>2026-11-25T09:29:59.492501+03:00</td>
+<td><span class="null">NULL</span></td>
+<td><span class="null">NULL</span></td>
+<td><span class="null">NULL</span></td>
+<td><span class="null">NULL</span></td>
+</tr>
+</tbody></table></div></article>
+<article class="db" id="chain_links"><h3>Состав цепочек <code>chain_links</code><span>Строк: 5</span></h3>
+<p class="table-note">Два столбца ключа определяют, какое звено входит в какое предложение. Оценки сохраняются на момент публикации. Направление звена восстанавливается через желание.</p>
+<div class="table-scroll" tabindex="0" aria-label="Состав цепочек"><table><thead><tr>
+<th scope="col">chain_id<small>PK · FK</small></th>
+<th scope="col">possible_link_id<small>PK · FK</small></th>
+<th scope="col">offered_value</th>
+<th scope="col">desired_value</th>
+</tr></thead><tbody>
+<tr id="chain_links-501_405">
+<td><a class="fk" href="#exchange_chains-501">501</a></td>
+<td><a class="fk" href="#possible_links-405">405</a></td>
+<td>115.0</td>
+<td>100.0</td>
+</tr>
+<tr id="chain_links-501_417">
+<td><a class="fk" href="#exchange_chains-501">501</a></td>
+<td><a class="fk" href="#possible_links-417">417</a></td>
+<td>100.0</td>
+<td>110.0</td>
+</tr>
+<tr id="chain_links-501_432">
+<td><a class="fk" href="#exchange_chains-501">501</a></td>
+<td><a class="fk" href="#possible_links-432">432</a></td>
+<td>110.0</td>
+<td>115.0</td>
+</tr>
+<tr id="chain_links-502_462">
+<td><a class="fk" href="#exchange_chains-502">502</a></td>
+<td><a class="fk" href="#possible_links-462">462</a></td>
+<td>105.0</td>
+<td>100.0</td>
+</tr>
+<tr id="chain_links-502_489">
+<td><a class="fk" href="#exchange_chains-502">502</a></td>
+<td><a class="fk" href="#possible_links-489">489</a></td>
+<td>100.0</td>
+<td>105.0</td>
+</tr>
+</tbody></table></div></article>
+<article class="db" id="chain_participants"><h3>Ответы участников <code>chain_participants</code><span>Строк: 5</span></h3>
+<p class="table-note">У цепочки 501 сохранился отказ Бориса, а Вера не успела ответить. У 502 оба согласия получены.</p>
+<div class="table-scroll" tabindex="0" aria-label="Ответы участников"><table><thead><tr>
+<th scope="col">chain_id<small>PK · FK</small></th>
+<th scope="col">participant_id<small>PK · FK</small></th>
+<th scope="col">decision_status</th>
+<th scope="col">decision_at</th>
+<th scope="col">hold_amount</th>
+<th scope="col">hold_status</th>
+</tr></thead><tbody>
+<tr id="chain_participants-501_1">
+<td><a class="fk" href="#exchange_chains-501">501</a></td>
+<td><a class="fk" href="#participants-1">1</a></td>
+<td>ACCEPTED</td>
+<td>2026-11-24T09:29:59.492039+03:00</td>
+<td>0.0</td>
+<td>NOT_REQUIRED</td>
+</tr>
+<tr id="chain_participants-501_2">
+<td><a class="fk" href="#exchange_chains-501">501</a></td>
+<td><a class="fk" href="#participants-2">2</a></td>
+<td>REJECTED</td>
+<td>2026-11-24T09:29:59.492149+03:00</td>
+<td>0.0</td>
+<td>NOT_REQUIRED</td>
+</tr>
+<tr id="chain_participants-501_3">
+<td><a class="fk" href="#exchange_chains-501">501</a></td>
+<td><a class="fk" href="#participants-3">3</a></td>
+<td>PENDING</td>
+<td><span class="null">NULL</span></td>
+<td>0.0</td>
+<td>NOT_REQUIRED</td>
+</tr>
+<tr id="chain_participants-502_1">
+<td><a class="fk" href="#exchange_chains-502">502</a></td>
+<td><a class="fk" href="#participants-1">1</a></td>
+<td>ACCEPTED</td>
+<td>2026-11-24T09:29:59.52093+03:00</td>
+<td>0.0</td>
+<td>NOT_REQUIRED</td>
+</tr>
+<tr id="chain_participants-502_4">
+<td><a class="fk" href="#exchange_chains-502">502</a></td>
+<td><a class="fk" href="#participants-4">4</a></td>
+<td>ACCEPTED</td>
+<td>2026-11-24T09:29:59.52093+03:00</td>
+<td>0.0</td>
+<td>NOT_REQUIRED</td>
+</tr>
+</tbody></table></div></article>
+<article class="db" id="item_reservations"><h3>Действующие резервы <code>item_reservations</code><span>Строк: 2</span></h3>
+<p class="table-note">У 501 резерв снят. В таблице остались два резерва 502. Одна вещь может иметь только один действующий резерв.</p>
+<div class="table-scroll" tabindex="0" aria-label="Действующие резервы"><table><thead><tr>
+<th scope="col">item_id<small>PK · FK</small></th>
+<th scope="col">chain_id<small>FK</small></th>
+<th scope="col">possible_link_id<small>FK</small></th>
+<th scope="col">reserved_at</th>
+</tr></thead><tbody>
+<tr id="item_reservations-101">
+<td><a class="fk" href="#possible_links-462">101</a></td>
+<td><a class="fk" href="#chain_links-502_462">502</a></td>
+<td><a class="fk" href="#chain_links-502_462">462</a></td>
+<td>2026-11-24T09:29:59.492501+03:00</td>
+</tr>
+<tr id="item_reservations-104">
+<td><a class="fk" href="#possible_links-489">104</a></td>
+<td><a class="fk" href="#chain_links-502_489">502</a></td>
+<td><a class="fk" href="#chain_links-502_489">489</a></td>
+<td>2026-11-24T09:29:59.492501+03:00</td>
+</tr>
+</tbody></table></div></article>
+</section>
+<section id="delivery"><h2>Приёмка и доставка</h2><nav aria-label="Приёмка и доставка">
+<a class="" href="#pickup_points">pickup_points</a>
+<a class="" href="#shipments">shipments</a>
+<a class="" href="#transfers">transfers</a>
+<a class="" href="#link_intake_records">link_intake_records</a>
+</nav>
+<article class="db" id="pickup_points"><h3>Пункты приёма и выдачи <code>pickup_points</code><span>Строк: 2</span></h3>
+<div class="table-scroll" tabindex="0" aria-label="Пункты приёма и выдачи"><table><thead><tr>
+<th scope="col">id<small>PK</small></th>
+<th scope="col">name</th>
+<th scope="col">address</th>
+<th scope="col">city</th>
+<th scope="col">storage_fee_per_day</th>
+<th scope="col">status</th>
+<th scope="col">created_at</th>
+</tr></thead><tbody>
+<tr id="pickup_points-21">
+<td>21</td>
+<td>Северный</td>
+<td>ул. Примерная, 1</td>
+<td>Санкт-Петербург</td>
+<td>0.0</td>
+<td>ACTIVE</td>
+<td>2026-11-24T09:29:59.459661+03:00</td>
+</tr>
+<tr id="pickup_points-22">
+<td>22</td>
+<td>Южный</td>
+<td>ул. Примерная, 2</td>
+<td>Санкт-Петербург</td>
+<td>0.0</td>
+<td>ACTIVE</td>
+<td>2026-11-24T09:30:46.263418+03:00</td>
+</tr>
+</tbody></table></div></article>
+<article class="db" id="shipments"><h3>Рейсы <code>shipments</code><span>Строк: 1</span></h3>
+<p class="table-note">Рейс 301 показывает отдельный случай межпунктовой перевозки. 502 обслуживается в одном пункте.</p>
+<div class="table-scroll" tabindex="0" aria-label="Рейсы"><table><thead><tr>
+<th scope="col">id<small>PK</small></th>
+<th scope="col">from_pickup_point_id<small>FK</small></th>
+<th scope="col">to_pickup_point_id<small>FK</small></th>
+<th scope="col">status</th>
+<th scope="col">planned_at</th>
+<th scope="col">departed_at</th>
+<th scope="col">arrived_at</th>
+<th scope="col">incident_description</th>
+<th scope="col">created_at</th>
+</tr></thead><tbody>
+<tr id="shipments-301">
+<td>301</td>
+<td><a class="fk" href="#pickup_points-21">21</a></td>
+<td><a class="fk" href="#pickup_points-22">22</a></td>
+<td>PLANNED</td>
+<td>2026-11-25T09:30:46.263418+03:00</td>
+<td><span class="null">NULL</span></td>
+<td><span class="null">NULL</span></td>
+<td><span class="null">NULL</span></td>
+<td>2026-11-24T09:30:46.263418+03:00</td>
+</tr>
+</tbody></table></div></article>
+<article class="db" id="transfers"><h3>Передачи вещей <code>transfers</code><span>Строк: 2</span></h3>
+<p class="table-note">У 502 есть две реальные записи о том, кому сдавать и выдавать вещь. Вычисленное звено направлено от предлагаемой вещи к желаемой, а в передаче отправитель — текущий владелец желаемой вещи. Обе выдачи ещё впереди. У 501 передач нет.</p>
+<div class="table-scroll" tabindex="0" aria-label="Передачи вещей"><table><thead><tr>
+<th scope="col">id<small>PK</small></th>
+<th scope="col">chain_id<small>FK</small></th>
+<th scope="col">possible_link_id<small>FK</small></th>
+<th scope="col">item_id<small>FK</small></th>
+<th scope="col">sender_id<small>FK</small></th>
+<th scope="col">recipient_id<small>FK</small></th>
+<th scope="col">source_pickup_point_id<small>FK</small></th>
+<th scope="col">destination_pickup_point_id<small>FK</small></th>
+<th scope="col">shipment_id<small>FK</small></th>
+<th scope="col">delivery_status</th>
+<th scope="col">delivery_code_hash</th>
+<th scope="col">code_expires_at</th>
+<th scope="col">handover_result</th>
+<th scope="col">received_at</th>
+<th scope="col">final_outcome</th>
+<th scope="col">discrepancy_percent</th>
+<th scope="col">return_required</th>
+<th scope="col">storage_charged_until</th>
+<th scope="col">storage_fee_due</th>
+</tr></thead><tbody>
+<tr id="transfers-1">
+<td>1</td>
+<td><a class="fk" href="#chain_links-502_489">502</a></td>
+<td><a class="fk" href="#chain_links-502_489">489</a></td>
+<td><a class="fk" href="#items-104">104</a></td>
+<td><a class="fk" href="#items-104">4</a></td>
+<td><a class="fk" href="#chain_participants-502_1">1</a></td>
+<td><a class="fk" href="#pickup_points-21">21</a></td>
+<td><a class="fk" href="#pickup_points-21">21</a></td>
+<td><span class="null">NULL</span></td>
+<td>NOT_STARTED</td>
+<td><span class="null">NULL</span></td>
+<td><span class="null">NULL</span></td>
+<td><span class="null">NULL</span></td>
+<td><span class="null">NULL</span></td>
+<td><span class="null">NULL</span></td>
+<td><span class="null">NULL</span></td>
+<td>false</td>
+<td><span class="null">NULL</span></td>
+<td>0.0</td>
+</tr>
+<tr id="transfers-2">
+<td>2</td>
+<td><a class="fk" href="#chain_links-502_462">502</a></td>
+<td><a class="fk" href="#chain_links-502_462">462</a></td>
+<td><a class="fk" href="#items-101">101</a></td>
+<td><a class="fk" href="#items-101">1</a></td>
+<td><a class="fk" href="#chain_participants-502_4">4</a></td>
+<td><a class="fk" href="#pickup_points-21">21</a></td>
+<td><a class="fk" href="#pickup_points-21">21</a></td>
+<td><span class="null">NULL</span></td>
+<td>NOT_STARTED</td>
+<td><span class="null">NULL</span></td>
+<td><span class="null">NULL</span></td>
+<td><span class="null">NULL</span></td>
+<td><span class="null">NULL</span></td>
+<td><span class="null">NULL</span></td>
+<td><span class="null">NULL</span></td>
+<td>false</td>
+<td><span class="null">NULL</span></td>
+<td>0.0</td>
+</tr>
+</tbody></table></div></article>
+<article class="db" id="link_intake_records"><h3>Акты приёмки <code>link_intake_records</code><span>Строк: 1</span></h3>
+<p class="table-note">Записана приёмка настольной игры из 502. Изменение состояния выдачи — отдельное действие.</p>
+<div class="table-scroll" tabindex="0" aria-label="Акты приёмки"><table><thead><tr>
+<th scope="col">id<small>PK</small></th>
+<th scope="col">transfer_id<small>FK</small></th>
+<th scope="col">operator_id<small>FK</small></th>
+<th scope="col">outcome</th>
+<th scope="col">inspected_at</th>
+<th scope="col">observed_condition</th>
+<th scope="col">note</th>
+</tr></thead><tbody>
+<tr id="link_intake_records-1">
+<td>1</td>
+<td><a class="fk" href="#transfers-1">1</a></td>
+<td><a class="fk" href="#participants-5">5</a></td>
+<td>ACCEPTED</td>
+<td>2026-11-24T09:30:46.276554+03:00</td>
+<td>GOOD</td>
+<td>Состояние соответствует карточке</td>
+</tr>
+</tbody></table></div></article>
+</section>
+<section id="control"><h2>Расчёты, споры и аудит</h2><nav aria-label="Расчёты, споры и аудит">
+<a class="" href="#accounts">accounts</a>
+<a class="" href="#ledger_entries">ledger_entries</a>
+<a class="" href="#disputes">disputes</a>
+<a class="" href="#appeal_votes">appeal_votes</a>
+<a class="" href="#photos">photos</a>
+<a class="" href="#audit_log">audit_log</a>
+</nav>
+<article class="db" id="accounts"><h3>Счета баллов <code>accounts</code><span>Строк: 2</span></h3>
+<div class="table-scroll" tabindex="0" aria-label="Счета баллов"><table><thead><tr>
+<th scope="col">id<small>PK</small></th>
+<th scope="col">participant_id<small>FK</small></th>
+<th scope="col">account_type</th>
+<th scope="col">balance</th>
+<th scope="col">reserved_balance</th>
+<th scope="col">status</th>
+<th scope="col">created_at</th>
+</tr></thead><tbody>
+<tr id="accounts-901">
+<td>901</td>
+<td><a class="fk" href="#participants-1">1</a></td>
+<td>PARTICIPANT</td>
+<td>20.0</td>
+<td>0.0</td>
+<td>ACTIVE</td>
+<td>2026-11-24T09:30:46.263418+03:00</td>
+</tr>
+<tr id="accounts-905">
+<td>905</td>
+<td><span class="null">NULL</span></td>
+<td>FUND</td>
+<td>980.0</td>
+<td>0.0</td>
+<td>ACTIVE</td>
+<td>2026-11-24T09:30:46.263418+03:00</td>
+</tr>
+</tbody></table></div></article>
+<article class="db" id="ledger_entries"><h3>Проводки <code>ledger_entries</code><span>Строк: 2</span></h3>
+<p class="table-note">Две записи относятся к одному учебному пополнению из фонда, без связи с цепочкой.</p>
+<div class="table-scroll" tabindex="0" aria-label="Проводки"><table><thead><tr>
+<th scope="col">id<small>PK</small></th>
+<th scope="col">operation_group_id</th>
+<th scope="col">account_id<small>FK</small></th>
+<th scope="col">chain_id<small>FK</small></th>
+<th scope="col">entry_type</th>
+<th scope="col">amount</th>
+<th scope="col">description</th>
+<th scope="col">created_at</th>
+</tr></thead><tbody>
+<tr id="ledger_entries-1">
+<td>1</td>
+<td>00000000-0000-4000-8000-000000000020</td>
+<td><a class="fk" href="#accounts-905">905</a></td>
+<td><span class="null">NULL</span></td>
+<td>DEBIT</td>
+<td>20.0</td>
+<td>Учебное пополнение из фонда</td>
+<td>2026-11-24T09:30:46.263418+03:00</td>
+</tr>
+<tr id="ledger_entries-2">
+<td>2</td>
+<td>00000000-0000-4000-8000-000000000020</td>
+<td><a class="fk" href="#accounts-901">901</a></td>
+<td><span class="null">NULL</span></td>
+<td>CREDIT</td>
+<td>20.0</td>
+<td>Учебное пополнение баланса</td>
+<td>2026-11-24T09:30:46.263418+03:00</td>
+</tr>
+</tbody></table></div></article>
+<article class="db" id="disputes"><h3>Претензии и апелляции <code>disputes</code><span>Строк: 2</span></h3>
+<p class="table-note">Претензия 701 касается отмены предложения 501, а строка 702 — её апелляция.</p>
+<div class="table-scroll" tabindex="0" aria-label="Претензии и апелляции"><table><thead><tr>
+<th scope="col">id<small>PK</small></th>
+<th scope="col">chain_id<small>FK</small></th>
+<th scope="col">transfer_id<small>FK</small></th>
+<th scope="col">opened_by<small>FK</small></th>
+<th scope="col">responsible_arbiter_id<small>FK</small></th>
+<th scope="col">parent_dispute_id<small>FK</small></th>
+<th scope="col">dispute_type</th>
+<th scope="col">status</th>
+<th scope="col">reason</th>
+<th scope="col">description</th>
+<th scope="col">decision_text</th>
+<th scope="col">outcome</th>
+<th scope="col">compensation_amount</th>
+<th scope="col">opened_at</th>
+<th scope="col">resolved_at</th>
+</tr></thead><tbody>
+<tr id="disputes-701">
+<td>701</td>
+<td><a class="fk" href="#exchange_chains-501">501</a></td>
+<td><span class="null">NULL</span></td>
+<td><a class="fk" href="#participants-1">1</a></td>
+<td><a class="fk" href="#participants-6">6</a></td>
+<td><span class="null">NULL</span></td>
+<td>CLAIM</td>
+<td>REJECTED</td>
+<td>Проверить причину отмены предложения</td>
+<td><span class="null">NULL</span></td>
+<td>Отказ участника зафиксирован до подтверждения</td>
+<td>NO_COMPENSATION</td>
+<td><span class="null">NULL</span></td>
+<td>2026-11-24T09:30:46.263418+03:00</td>
+<td>2026-11-24T09:30:46.263418+03:00</td>
+</tr>
+<tr id="disputes-702">
+<td>702</td>
+<td><a class="fk" href="#exchange_chains-501">501</a></td>
+<td><span class="null">NULL</span></td>
+<td><a class="fk" href="#participants-1">1</a></td>
+<td><a class="fk" href="#participants-7">7</a></td>
+<td><a class="fk" href="#disputes-701">701</a></td>
+<td>APPEAL</td>
+<td>IN_REVIEW</td>
+<td>Пересмотреть решение по претензии 701</td>
+<td><span class="null">NULL</span></td>
+<td><span class="null">NULL</span></td>
+<td><span class="null">NULL</span></td>
+<td><span class="null">NULL</span></td>
+<td>2026-11-24T09:30:46.263418+03:00</td>
+<td><span class="null">NULL</span></td>
+</tr>
+</tbody></table></div></article>
+<article class="db" id="appeal_votes"><h3>Голоса по апелляциям <code>appeal_votes</code><span>Строк: 1</span></h3>
+<div class="table-scroll" tabindex="0" aria-label="Голоса по апелляциям"><table><thead><tr>
+<th scope="col">id<small>PK</small></th>
+<th scope="col">dispute_id<small>FK</small></th>
+<th scope="col">arbiter_id<small>FK</small></th>
+<th scope="col">decision</th>
+<th scope="col">comment</th>
+<th scope="col">voted_at</th>
+</tr></thead><tbody>
+<tr id="appeal_votes-1">
+<td>1</td>
+<td><a class="fk" href="#disputes-702">702</a></td>
+<td><a class="fk" href="#participants-7">7</a></td>
+<td>UPHOLD</td>
+<td>Предложение отменено до появления передач</td>
+<td>2026-11-24T09:30:46.263418+03:00</td>
+</tr>
+</tbody></table></div></article>
+<article class="db" id="photos"><h3>Фотографии <code>photos</code><span>Строк: 3</span></h3>
+<p class="table-note">Миниатюрные PNG используются как демонстрационное содержимое BYTEA.</p>
+<div class="table-scroll" tabindex="0" aria-label="Фотографии"><table><thead><tr>
+<th scope="col">id<small>PK</small></th>
+<th scope="col">item_id<small>FK</small></th>
+<th scope="col">transfer_id<small>FK</small></th>
+<th scope="col">dispute_id<small>FK</small></th>
+<th scope="col">photo_type</th>
+<th scope="col">file_name</th>
+<th scope="col">mime_type</th>
+<th scope="col">size_bytes</th>
+<th scope="col">content</th>
+<th scope="col">checksum</th>
+<th scope="col">uploaded_by<small>FK</small></th>
+<th scope="col">created_at</th>
+</tr></thead><tbody>
+<tr id="photos-1">
+<td>1</td>
+<td><a class="fk" href="#items-101">101</a></td>
+<td><span class="null">NULL</span></td>
+<td><span class="null">NULL</span></td>
+<td>ITEM</td>
+<td>item-demo.png</td>
+<td>image/png</td>
+<td>68</td>
+<td><details><summary>BYTEA, 68 Б</summary><code>\x89504e470d0a1a0a0000000d4948445200000001000000010804000000b51c0c020000000b4944415478da63fcff1f0003030200efa3819b0000000049454e44ae426082</code></details></td>
+<td>a64810b46493d2299d93a492e5b46c25aab26d2b08f04695fc61b801f5d18544</td>
+<td><a class="fk" href="#participants-1">1</a></td>
+<td>2026-11-24T09:30:46.263418+03:00</td>
+</tr>
+<tr id="photos-2">
+<td>2</td>
+<td><span class="null">NULL</span></td>
+<td><a class="fk" href="#transfers-1">1</a></td>
+<td><span class="null">NULL</span></td>
+<td>ACCEPTANCE</td>
+<td>intake-demo.png</td>
+<td>image/png</td>
+<td>68</td>
+<td><details><summary>BYTEA, 68 Б</summary><code>\x89504e470d0a1a0a0000000d4948445200000001000000010804000000b51c0c020000000b4944415478da63fcff1f0003030200efa3819b0000000049454e44ae426082</code></details></td>
+<td>a64810b46493d2299d93a492e5b46c25aab26d2b08f04695fc61b801f5d18544</td>
+<td><a class="fk" href="#participants-5">5</a></td>
+<td>2026-11-24T09:30:46.263418+03:00</td>
+</tr>
+<tr id="photos-3">
+<td>3</td>
+<td><span class="null">NULL</span></td>
+<td><span class="null">NULL</span></td>
+<td><a class="fk" href="#disputes-701">701</a></td>
+<td>EVIDENCE</td>
+<td>evidence-demo.png</td>
+<td>image/png</td>
+<td>68</td>
+<td><details><summary>BYTEA, 68 Б</summary><code>\x89504e470d0a1a0a0000000d4948445200000001000000010804000000b51c0c020000000b4944415478da63fcff1f0003030200efa3819b0000000049454e44ae426082</code></details></td>
+<td>a64810b46493d2299d93a492e5b46c25aab26d2b08f04695fc61b801f5d18544</td>
+<td><a class="fk" href="#participants-1">1</a></td>
+<td>2026-11-24T09:30:46.263418+03:00</td>
+</tr>
+</tbody></table></div></article>
+<article class="db" id="audit_log"><h3>Журнал действий <code>audit_log</code><span>Строк: 2</span></h3>
+<p class="table-note">entity_type и entity_id обозначают объект события. Это логическая ссылка, обозначенная как объект аудита.</p>
+<div class="table-scroll" tabindex="0" aria-label="Журнал действий"><table><thead><tr>
+<th scope="col">id<small>PK</small></th>
+<th scope="col">participant_id<small>FK</small></th>
+<th scope="col">role_id<small>FK</small></th>
+<th scope="col">action_code</th>
+<th scope="col">entity_type</th>
+<th scope="col">entity_id</th>
+<th scope="col">result</th>
+<th scope="col">details</th>
+<th scope="col">created_at</th>
+<th scope="col">request_id</th>
+</tr></thead><tbody>
+<tr id="audit_log-1">
+<td>1</td>
+<td><a class="fk" href="#participants-2">2</a></td>
+<td><a class="fk" href="#roles-1">1</a></td>
+<td>EXCHANGE_REJECTED</td>
+<td>exchange_chains</td>
+<td><a class="fk" href="#exchange_chains-501">501</a></td>
+<td>SUCCESS</td>
+<td>{&quot;status&quot;: &quot;CANCELLED&quot;, &quot;previous_status&quot;: &quot;AWAITING_CONFIRMATION&quot;}</td>
+<td>2026-11-24T09:30:46.263418+03:00</td>
+<td><span class="null">NULL</span></td>
+</tr>
+<tr id="audit_log-2">
+<td>2</td>
+<td><span class="null">NULL</span></td>
+<td><span class="null">NULL</span></td>
+<td>EXCHANGE_CONFIRMED</td>
+<td>exchange_chains</td>
+<td><a class="fk" href="#exchange_chains-502">502</a></td>
+<td>SUCCESS</td>
+<td>{&quot;transfer_count&quot;: 2}</td>
+<td>2026-11-24T09:30:46.263418+03:00</td>
+<td><span class="null">NULL</span></td>
+</tr>
+</tbody></table></div></article>
+</section>
+<footer>Данные взяты из
+<a href="../Даталогическая модель — цепочки без версий/02_пример_обмена.sql">учебного SQL-сценария</a> и
+<a href="Дополнительные данные.sql">дополнительных записей</a> для ролей, приёмки, расчётов и споров.</footer>
+</main>
+<script>
+const references = {"participants-1": {"pickup_points-21": "default_pickup_point_id"}, "participants-2": {"pickup_points-21": "default_pickup_point_id"}, "participants-3": {"pickup_points-21": "default_pickup_point_id"}, "participants-4": {"pickup_points-21": "default_pickup_point_id"}, "participants-5": {"pickup_points-21": "default_pickup_point_id"}, "participants-6": {"pickup_points-21": "default_pickup_point_id"}, "participants-7": {"pickup_points-21": "default_pickup_point_id"}, "participants-8": {"pickup_points-22": "default_pickup_point_id"}, "roles-1": {}, "roles-2": {}, "roles-3": {}, "participant_roles-1_1": {"participants-1": "participant_id", "roles-1": "role_id"}, "participant_roles-2_1": {"participants-2": "participant_id", "roles-1": "role_id"}, "participant_roles-3_1": {"participants-3": "participant_id", "roles-1": "role_id"}, "participant_roles-4_1": {"participants-4": "participant_id", "roles-1": "role_id"}, "participant_roles-5_2": {"participants-5": "participant_id", "roles-2": "role_id"}, "participant_roles-6_3": {"participants-6": "participant_id", "roles-3": "role_id"}, "participant_roles-7_3": {"participants-7": "participant_id", "roles-3": "role_id"}, "participant_roles-8_1": {"participants-8": "participant_id", "roles-1": "role_id"}, "participant_email_verifications-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {"participants-8": "participant_id"}, "categories-11": {}, "categories-12": {}, "categories-13": {}, "categories-14": {}, "items-101": {"categories-11": "category_id", "participants-1": "owner_id"}, "items-102": {"categories-12": "category_id", "participants-2": "owner_id"}, "items-103": {"categories-13": "category_id", "participants-3": "owner_id"}, "items-104": {"categories-14": "category_id", "participants-4": "owner_id"}, "wishes-201": {"categories-12": "category_id", "items-101": "item_id", "items-102": "target_item_id, category_id"}, "wishes-202": {"categories-14": "category_id", "items-101": "item_id"}, "wishes-203": {"categories-13": "category_id", "items-102": "item_id"}, "wishes-204": {"categories-11": "category_id", "items-103": "item_id"}, "wishes-205": {"categories-11": "category_id", "items-104": "item_id"}, "possible_links-405": {"items-101": "desired_item_id", "wishes-204": "wish_id"}, "possible_links-417": {"items-102": "desired_item_id", "wishes-201": "wish_id"}, "possible_links-432": {"items-103": "desired_item_id", "wishes-203": "wish_id"}, "possible_links-462": {"items-101": "desired_item_id", "wishes-205": "wish_id"}, "possible_links-489": {"items-104": "desired_item_id", "wishes-202": "wish_id"}, "exchange_chains-501": {}, "exchange_chains-502": {}, "chain_links-501_405": {"exchange_chains-501": "chain_id", "possible_links-405": "possible_link_id"}, "chain_links-501_417": {"exchange_chains-501": "chain_id", "possible_links-417": "possible_link_id"}, "chain_links-501_432": {"exchange_chains-501": "chain_id", "possible_links-432": "possible_link_id"}, "chain_links-502_462": {"exchange_chains-502": "chain_id", "possible_links-462": "possible_link_id"}, "chain_links-502_489": {"exchange_chains-502": "chain_id", "possible_links-489": "possible_link_id"}, "chain_participants-501_1": {"exchange_chains-501": "chain_id", "participants-1": "participant_id"}, "chain_participants-501_2": {"exchange_chains-501": "chain_id", "participants-2": "participant_id"}, "chain_participants-501_3": {"exchange_chains-501": "chain_id", "participants-3": "participant_id"}, "chain_participants-502_1": {"exchange_chains-502": "chain_id", "participants-1": "participant_id"}, "chain_participants-502_4": {"exchange_chains-502": "chain_id", "participants-4": "participant_id"}, "item_reservations-101": {"chain_links-502_462": "chain_id, possible_link_id", "possible_links-462": "possible_link_id, item_id"}, "item_reservations-104": {"chain_links-502_489": "chain_id, possible_link_id", "possible_links-489": "possible_link_id, item_id"}, "pickup_points-21": {}, "pickup_points-22": {}, "shipments-301": {"pickup_points-21": "from_pickup_point_id", "pickup_points-22": "to_pickup_point_id"}, "transfers-1": {"pickup_points-21": "destination_pickup_point_id", "chain_links-502_489": "chain_id, possible_link_id", "items-104": "item_id, sender_id", "possible_links-489": "possible_link_id, item_id", "chain_participants-502_1": "chain_id, recipient_id", "chain_participants-502_4": "chain_id, sender_id"}, "transfers-2": {"pickup_points-21": "destination_pickup_point_id", "chain_links-502_462": "chain_id, possible_link_id", "items-101": "item_id, sender_id", "possible_links-462": "possible_link_id, item_id", "chain_participants-502_4": "chain_id, recipient_id", "chain_participants-502_1": "chain_id, sender_id"}, "link_intake_records-1": {"participants-5": "operator_id", "transfers-1": "transfer_id"}, "accounts-901": {"participants-1": "participant_id"}, "accounts-905": {}, "ledger_entries-1": {"accounts-905": "account_id"}, "ledger_entries-2": {"accounts-901": "account_id"}, "disputes-701": {"exchange_chains-501": "chain_id", "participants-1": "opened_by", "participants-6": "responsible_arbiter_id"}, "disputes-702": {"exchange_chains-501": "chain_id", "participants-1": "opened_by", "participants-7": "responsible_arbiter_id", "disputes-701": "chain_id, parent_dispute_id"}, "appeal_votes-1": {"participants-7": "arbiter_id", "disputes-702": "dispute_id"}, "photos-1": {"items-101": "item_id", "participants-1": "uploaded_by"}, "photos-2": {"transfers-1": "transfer_id", "participants-5": "uploaded_by"}, "photos-3": {"disputes-701": "dispute_id", "participants-1": "uploaded_by"}, "audit_log-1": {"participants-2": "participant_id", "roles-1": "role_id", "exchange_chains-501": "объект аудита"}, "audit_log-2": {"exchange_chains-502": "объект аудита"}};
+const inbound = {};
+for (const [source, targets] of Object.entries(references)) {
+  for (const [target, fields] of Object.entries(targets)) (inbound[target] ??= {})[source] = fields;
+}
+const bar = document.getElementById('rowlinks');
+function addLinks(label, entries) {
+  if (!entries.length) return;
+  const section = document.createElement('div');
+  section.className = 'relation-list';
+  const heading = document.createElement('strong');
+  heading.textContent = label;
+  section.append(heading);
+  const list = document.createElement('ul');
+  for (const [target, fields] of entries) {
+    const row = document.getElementById(target);
+    row.classList.add('related');
+    const item = document.createElement('li');
+    const link = document.createElement('a');
+    link.href = '#' + target;
+    link.textContent = target;
+    link.title = fields;
+    item.append(link);
+    list.append(item);
+  }
+  section.append(list);
+  bar.append(section);
+}
+function selectRow() {
+  document.querySelectorAll('.related').forEach(row => row.classList.remove('related'));
+  const row = document.getElementById(location.hash.slice(1));
+  bar.hidden = row?.tagName !== 'TR';
+  bar.replaceChildren();
+  if (bar.hidden) return;
+  const heading = document.createElement('h2');
+  heading.textContent = 'Запись ' + row.id;
+  bar.append(heading);
+  addLinks('Куда ссылается', Object.entries(references[row.id] ?? {}));
+  addLinks('Какие записи ссылаются сюда', Object.entries(inbound[row.id] ?? {}));
+}
+window.addEventListener('hashchange', selectRow);
+selectRow();
+</script>
+</body></html>

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<jboss-deployment-structure xmlns="urn:jboss:deployment-structure:1.3">
+    <deployment>
+        <!-- Let this WAR use Spring Boot's bundled logging, independently of
+             logging modules supplied by WildFly to other deployments. -->
+        <exclude-subsystems>
+            <subsystem name="logging"/>
+        </exclude-subsystems>
+        <exclusions>
+            <module name="org.slf4j"/>
+            <module name="org.slf4j.impl"/>
+            <module name="org.apache.logging.log4j.api"/>
+            <module name="org.apache.commons.logging"/>
+        </exclusions>
+    </deployment>
+</jboss-deployment-structure>

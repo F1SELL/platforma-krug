@@ -1,0 +1,18 @@
+{
+  "name": "krug-web",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "build": "vite build --base=./",
+    "dev": "vite"
+  },
+  "dependencies": {
+    "lucide-react": "^1.94.0",
+    "react": "19.2.3",
+    "react-dom": "19.2.3"
+  },
+  "devDependencies": {
+    "vite": "7.3.0"
+  }
+}

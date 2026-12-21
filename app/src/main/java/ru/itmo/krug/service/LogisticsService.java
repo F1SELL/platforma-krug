@@ -1,0 +1,223 @@
+package ru.itmo.krug.service;
+
+import static ru.itmo.krug.service.ExchangeService.*;
+
+import java.security.SecureRandom;
+import java.time.OffsetDateTime;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import ru.itmo.krug.repository.ExchangeStore;
+import ru.itmo.krug.security.CurrentParticipant.Actor;
+
+@Service
+public class LogisticsService {
+    private static final SecureRandom RANDOM = new SecureRandom();
+    private final ExchangeStore store;
+    private final ExchangeService exchanges;
+    private final PasswordEncoder passwords;
+
+    public LogisticsService(ExchangeStore store, ExchangeService exchanges, PasswordEncoder passwords) {
+        this.store=store;
+        this.exchanges=exchanges;
+        this.passwords=passwords;
+    }
+
+    public enum ShipmentStatus { IN_TRANSIT, ARRIVED, INCIDENT, CANCELLED }
+    public record PickupCode(String code, OffsetDateTime expiresAt) {}
+    public record HandoverResult(boolean accepted, Long disputeId, String message) {}
+
+    public List<Map<String,Object>> queue(Actor actor,Integer point,String status,int offset) {
+        actor.require("PARTICIPANT","OPERATOR","ADMIN");
+        return store.rows("""
+                SELECT t.id,t.chain_id,t.item_id,i.title,t.source_pickup_point_id,t.destination_pickup_point_id,
+                t.shipment_id,t.delivery_status,t.final_outcome,t.return_required,p.name AS destination,
+                EXISTS(SELECT 1 FROM @krug@.link_intake_records l WHERE l.transfer_id=t.id AND l.outcome='ACCEPTED') AS intake_accepted
+                FROM @krug@.transfers t JOIN @krug@.items i ON i.id=t.item_id JOIN @krug@.pickup_points p ON p.id=t.destination_pickup_point_id
+                WHERE (? OR t.sender_id=? OR t.recipient_id=?)
+                AND (?::integer IS NULL OR t.destination_pickup_point_id=? OR t.source_pickup_point_id=?)
+                AND (?::text IS NULL OR t.delivery_status=?) ORDER BY t.id DESC LIMIT 50 OFFSET ?
+                """,actor.has("OPERATOR") || actor.has("ADMIN"),actor.id(),actor.id(),point,point,point,status,status,offset);
+    }
+
+    @Transactional
+    public void intake(Actor actor,long transfer,CatalogService.Condition condition,boolean accept,String note) {
+        actor.require("OPERATOR");
+        if (!accept && (note==null || note.isBlank())) throw new IllegalArgumentException("Для отказа укажите причину");
+        store.intake(transfer,actor.id(),condition.name(),accept,note);
+    }
+
+    @Transactional
+    public void returnItem(Actor actor,long id,String note) {
+        actor.require("OPERATOR");
+        Map<String,Object> transfer=locked(id);
+        long chain=num(transfer,"chain_id");
+        if (!Boolean.TRUE.equals(transfer.get("return_required")) || "IN_TRANSIT".equals(transfer.get("delivery_status")))
+            throw conflict("Для этой передачи нет ожидающего возврата");
+        store.change("""
+                UPDATE @krug@.transfers SET return_required=false,delivery_status='FAILED',final_outcome='RETURNED',
+                  delivery_code_hash=NULL,code_expires_at=NULL WHERE id=?
+                """,id);
+        store.audit(actor.id(),"TRANSFER_RETURNED","transfers",id,note);
+        if (exchanges.lockChain(chain).get("cancel_reason")!=null) exchanges.finishCancellation(actor,chain);
+    }
+
+    public Map<String,Object> details(Actor actor,long transferId) {
+        Map<String,Object> transfer=find(transferId);
+        exchanges.requireAccess(actor,num(transfer,"chain_id"));
+        transfer.remove("delivery_code_hash");
+        return Map.of("transfer", transfer,"acts",store.rows("""
+                SELECT id,operator_id,outcome,observed_condition,note,inspected_at
+                FROM @krug@.link_intake_records WHERE transfer_id=? ORDER BY inspected_at DESC,id DESC
+                """,transferId),"photos",store.rows("SELECT id,file_name,mime_type,size_bytes FROM @krug@.photos WHERE transfer_id=? ORDER BY id",transferId));
+    }
+
+    public List<Map<String,Object>> shipments(Actor actor,int offset) {
+        actor.require("OPERATOR","ADMIN");
+        return store.rows("""
+                SELECT s.*,p.name AS source,q.name AS destination,(SELECT count(*) FROM @krug@.transfers t WHERE t.shipment_id=s.id) AS transfer_count
+                FROM @krug@.shipments s JOIN @krug@.pickup_points p ON p.id=s.from_pickup_point_id
+                JOIN @krug@.pickup_points q ON q.id=s.to_pickup_point_id ORDER BY s.id DESC LIMIT 50 OFFSET ?
+                """,offset);
+    }
+
+    @Transactional
+    public long plan(Actor actor,int origin,int destination,OffsetDateTime date,List<Long> requested) {
+        actor.require("OPERATOR","ADMIN");
+        if (origin==destination) throw new IllegalArgumentException("Укажите разные пункты отправления и назначения");
+        List<Long> ids=requested.stream().distinct().sorted().toList();
+        if (ids.size()!=requested.size()) throw new IllegalArgumentException("Передача указана несколько раз");
+        Set<Long> chains=new TreeSet<>();
+        for (Long id:ids) chains.add(num(find(id),"chain_id"));
+        for (Long chain:chains) {
+            if (!"IN_PROGRESS".equals(exchanges.lockChain(chain).get("status"))) throw conflict("Цепочка не находится в исполнении");
+            if (exchanges.hasOpenDisputes(chain)) throw conflict("Рейс приостановлен из-за претензии");
+        }
+        Long shipment=store.id("""
+                INSERT INTO @krug@.shipments(from_pickup_point_id,to_pickup_point_id,status,planned_at)
+                SELECT p.id,q.id,'PLANNED',?
+                FROM @krug@.pickup_points p CROSS JOIN @krug@.pickup_points q
+                WHERE p.id=? AND q.id=? AND p.status='ACTIVE' AND q.status='ACTIVE' RETURNING id
+                """,date,origin,destination);
+        for (long id:ids) {
+            int changed=store.change("""
+                    UPDATE @krug@.transfers t SET shipment_id=? WHERE t.id=? AND t.shipment_id IS NULL
+                    AND t.source_pickup_point_id=? AND t.destination_pickup_point_id=? AND t.delivery_status='NOT_STARTED'
+                    AND EXISTS(SELECT 1 FROM @krug@.link_intake_records l WHERE l.transfer_id=t.id AND l.outcome='ACCEPTED')
+                    """,shipment,id,origin,destination);
+            if (changed!=1) throw conflict("Передача "+id+" не принята, уже назначена или имеет другой маршрут");
+        }
+        store.audit(actor.id(),"SHIPMENT_PLANNED","shipments",shipment,null);
+        return shipment;
+    }
+
+    @Transactional
+    public void move(Actor actor,long shipment,ShipmentStatus next,String incident) {
+        actor.require("OPERATOR","ADMIN");
+        Map<String,Object> route=store.row("SELECT * FROM @krug@.shipments WHERE id=? FOR UPDATE",shipment)
+                .orElseThrow(ExchangeService::missing);
+        String current=String.valueOf(route.get("status"));
+        if (current.equals(next.name())) return;
+        boolean allowed=switch(next) {
+            case IN_TRANSIT,CANCELLED -> current.equals("PLANNED");
+            case ARRIVED,INCIDENT -> current.equals("IN_TRANSIT");
+        };
+        if (!allowed) throw conflict("Переход статуса рейса недоступен");
+        if (next==ShipmentStatus.INCIDENT && (incident==null || incident.isBlank()))
+            throw new IllegalArgumentException("Опишите происшествие");
+        if (next==ShipmentStatus.IN_TRANSIT && store.exists("""
+                SELECT EXISTS(SELECT 1 FROM @krug@.transfers t JOIN @krug@.disputes d ON d.chain_id=t.chain_id
+                WHERE t.shipment_id=? AND d.status IN ('OPEN','IN_REVIEW'))
+                """,shipment)) throw conflict("Отправление приостановлено из-за претензии");
+        store.change("""
+                UPDATE @krug@.shipments SET status=?,incident_description=?,
+                departed_at=CASE WHEN ?='IN_TRANSIT' THEN clock_timestamp() ELSE departed_at END,
+                arrived_at=CASE WHEN ?='ARRIVED' THEN clock_timestamp() ELSE arrived_at END WHERE id=?
+                """,next.name(),incident,next.name(),next.name(),shipment);
+        switch(next) {
+            case CANCELLED -> store.change("UPDATE @krug@.transfers SET shipment_id=NULL WHERE shipment_id=? AND delivery_status='NOT_STARTED'",shipment);
+            case IN_TRANSIT -> store.change("UPDATE @krug@.transfers SET delivery_status='IN_TRANSIT' WHERE shipment_id=? AND delivery_status='NOT_STARTED'",shipment);
+            case ARRIVED -> store.change("UPDATE @krug@.transfers SET delivery_status='READY_FOR_PICKUP' WHERE shipment_id=? AND delivery_status='IN_TRANSIT'",shipment);
+            case INCIDENT -> store.change("UPDATE @krug@.transfers SET delivery_status='FAILED' WHERE shipment_id=? AND delivery_status='IN_TRANSIT'",shipment);
+        }
+        store.audit(actor.id(),"SHIPMENT_"+next.name(),"shipments",shipment,incident);
+    }
+
+    @Transactional
+    public PickupCode code(Actor actor,long transferId) {
+        actor.require("PARTICIPANT");
+        Map<String,Object> transfer=locked(transferId);
+        if (num(transfer,"recipient_id")!=actor.id()) throw forbidden();
+        validateHandover(transfer);
+        String code=String.format(Locale.ROOT,"%08d",RANDOM.nextInt(100_000_000));
+        OffsetDateTime expires=OffsetDateTime.now().plusMinutes(15);
+        store.change("UPDATE @krug@.transfers SET delivery_code_hash=?,code_expires_at=? WHERE id=?",passwords.encode(code),expires,transferId);
+        store.audit(actor.id(),"PICKUP_CODE_ISSUED","transfers",transferId,null);
+        return new PickupCode(code,expires);
+    }
+
+    @Transactional
+    public HandoverResult handover(Actor actor,long id,String code,boolean accepted,String reason) {
+        actor.require("OPERATOR");
+        Map<String,Object> transfer=locked(id);
+        validateHandover(transfer);
+        String hash=(String)transfer.get("delivery_code_hash");
+        if (hash!=null && store.exists("SELECT EXISTS(SELECT 1 FROM @krug@.transfers WHERE id=? AND code_expires_at>now())",id)
+                && passwords.matches(code,hash)) {
+            if (accepted) {
+                store.change("""
+                        UPDATE @krug@.transfers SET delivery_status='RECEIVED',handover_result='ACCEPTED',
+                        received_at=clock_timestamp(),final_outcome='COMPLETED',delivery_code_hash=NULL,code_expires_at=NULL
+                        WHERE id=?
+                        """,id);
+                store.audit(actor.id(),"TRANSFER_ISSUED","transfers",id,null);
+                return new HandoverResult(true,null,"Вещь выдана");
+            }
+            if (reason==null || reason.isBlank()) throw new IllegalArgumentException("Укажите причину отказа");
+            store.change("""
+                    UPDATE @krug@.transfers SET handover_result='REFUSED',delivery_status='FAILED',
+                    delivery_code_hash=NULL,code_expires_at=NULL WHERE id=?
+                    """,id);
+            Long dispute=store.id("""
+                    INSERT INTO @krug@.disputes(chain_id,transfer_id,opened_by,dispute_type,status,reason,description)
+                    VALUES (?,?,?,'CLAIM','OPEN','Отказ при выдаче',?) RETURNING id
+                    """,num(transfer,"chain_id"),id,(int)num(transfer,"recipient_id"),reason);
+            store.audit(actor.id(),"TRANSFER_REFUSED","transfers",id,reason);
+            return new HandoverResult(false,dispute,"Отказ зафиксирован, создана претензия");
+        }
+        store.audit(actor.id(),"PICKUP_CODE_FAILED","transfers",id,null);
+        if (store.id("""
+                SELECT count(*) FROM @krug@.audit_log f WHERE f.action_code='PICKUP_CODE_FAILED'
+                AND f.entity_type='transfers' AND f.entity_id=? AND f.id>(
+                    SELECT coalesce(max(id),0) FROM @krug@.audit_log WHERE entity_type='transfers'
+                    AND entity_id=? AND action_code='PICKUP_CODE_ISSUED')
+                """,id,id)>=5) store.change("UPDATE @krug@.transfers SET delivery_code_hash=NULL,code_expires_at=NULL WHERE id=?",id);
+        return new HandoverResult(false,null,"Код не подходит или истёк");
+    }
+
+    private void validateHandover(Map<String,Object> transfer) {
+        long chain=num(transfer,"chain_id");
+        if (!"READY_FOR_PICKUP".equals(transfer.get("delivery_status")))
+            throw conflict("Передача сейчас недоступна к выдаче");
+        if (exchanges.hasOpenDisputes(chain)) throw conflict("Выдача приостановлена из-за претензии");
+        if (store.exists("""
+                SELECT EXISTS(SELECT 1 FROM @krug@.transfers WHERE chain_id=?
+                AND delivery_status NOT IN ('READY_FOR_PICKUP','RECEIVED'))
+                """,chain)) throw conflict("Дождитесь готовности всех вещей цепочки");
+    }
+
+    Map<String,Object> find(long id) { return store.row("SELECT * FROM @krug@.transfers WHERE id=?",id).orElseThrow(ExchangeService::missing); }
+
+    Map<String,Object> locked(long id) {
+        long chain=num(find(id),"chain_id");
+        exchanges.lockChain(chain);
+        return store.row("SELECT * FROM @krug@.transfers WHERE id=? FOR UPDATE",id).orElseThrow(ExchangeService::missing);
+    }
+
+    static long num(Map<String,Object> row,String name) { return ((Number)row.get(name)).longValue(); }
+}

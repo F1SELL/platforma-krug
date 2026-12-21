@@ -1,0 +1,9 @@
+<!DOCTYPE html>
+<html lang="ru" xmlns:th="http://www.thymeleaf.org">
+<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Подтверждение почты — КРУГ</title><link rel="stylesheet" th:href="@{/css/access.css}"></head>
+<body><main class="page-shell narrow login-shell"><section class="panel login-card">
+    <div class="brand"><span class="brand-mark">К</span><span>КРУГ</span></div>
+    <p class="eyebrow">Активация аккаунта</p>
+    <div th:if="${valid}"><h1>Подтвердите адрес</h1><p>После подтверждения вы сможете войти и пользоваться платформой.</p><form method="post" th:action="@{/verify}"><input type="hidden" name="token" th:value="${token}"><button class="button" type="submit">Подтвердить электронную почту</button></form></div>
+    <div th:unless="${valid}"><h1>Ссылка недействительна</h1><p>Срок действия ссылки истёк или она уже использована. Запросите новое письмо на странице регистрации.</p></div>
+</section></main></body></html>

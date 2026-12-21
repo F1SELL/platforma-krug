@@ -1,0 +1,57 @@
+graph UseCasesAndSQL {
+    graph [layout=neato, bgcolor="white", fontname="Arial", outputorder="nodesfirst", margin=0.08, pad=0.24, splines=line];
+    node [fontname="Arial", color="#355147", fontcolor="#17382e", fontsize=13, pin=true];
+    edge [color="#607870", penwidth=1.05];
+
+    title [shape=plain, pos="536,943!", fontsize=22, label="КРУГ · Связь прецедентов с SQL-функциями"];
+    system [shape=box, pos="400,461!", width=4.98, height=11.94, fixedsize=true, label="", color="#7e9890", penwidth=1.3];
+    system_title [shape=plain, pos="400,865!", fontsize=15, label="Платформа «КРУГ»"];
+    roles_title [shape=plain, pos="111,865!", fontsize=13, label="Акторы"];
+    sql_title [shape=plain, pos="827,865!", fontsize=13, label="Реализация в актуальной PostgreSQL-схеме"];
+
+    node [shape=ellipse, style=filled, fillcolor="#edf5f0", width=4.35, height=1.0, fixedsize=true, fontsize=14];
+    uc01 [pos="400,769!", label="UC-01
+Подготовка и согласование
+цепочки обмена"];
+    uc02 [pos="400,575!", label="UC-02
+Приёмка, перемещение
+и выдача вещей"];
+    uc03 [pos="400,381!", label="UC-03
+Урегулирование срыва,
+спора и апелляции"];
+    uc04 [pos="400,173!", label="UC-04
+Расчётное закрытие
+и контроль исполнения"];
+
+    node [shape=plain, style=solid, fixedsize=false, width=0, height=0, fontsize=12];
+    u11 [pos="111,791!", label="Участник"];
+    u12 [pos="111,747!", label="Администратор системы"];
+    u21 [pos="111,619!", label="Участник"];
+    u22 [pos="111,575!", label="Оператор логистики"];
+    u23 [pos="111,531!", label="Администратор системы"];
+    u31 [pos="111,447!", label="Участник"];
+    u32 [pos="111,403!", label="Оператор логистики"];
+    u33 [pos="111,359!", label="Арбитр"];
+    u34 [pos="111,315!", label="Администратор системы"];
+    u41 [pos="111,239!", label="Участник"];
+    u42 [pos="111,195!", label="Оператор логистики"];
+    u43 [pos="111,151!", label="Арбитр"];
+    u44 [pos="111,107!", label="Администратор системы"];
+
+    u11:e -- uc01; u12:e -- uc01;
+    u21:e -- uc02; u22:e -- uc02; u23:e -- uc02;
+    u31:e -- uc03; u32:e -- uc03; u33:e -- uc03; u34:e -- uc03;
+    u41:e -- uc04; u42:e -- uc04; u43:e -- uc04; u44:e -- uc04;
+
+    node [shape=note, style=filled, fillcolor="#f8faf9", width=6.4, height=1.62, fixedsize=true, fontsize=12];
+    n1 [pos="827,769!", label="Подбор и согласование\lrefresh_exchange_candidates — обновить звенья\lfind_exchange_cycles — найти циклы\lpropose_exchange — опубликовать и поставить резерв\lrecord_exchange_decision — сохранить ответ\l"];
+    n2 [pos="827,575!", label="Переход к передаче\lrecord_exchange_decision после последнего согласия\lподтверждает обмен и создаёт строки transfers.\lrecord_transfer_intake — акт и статус после осмотра.\l"];
+    n3 [pos="827,381!", label="Отказ, просрочка и повторный подбор\lrecord_exchange_decision — отменить при отказе\lexpire_exchange_offers — снять просроченные резервы\lpropose_exchange — предложить другой состав\lДля споров и апелляций готовы таблицы и ограничения.\l"];
+    n4 [pos="827,173!", label="Баланс, проводки и контроль завершения\lcomplete_exchange — закрыть цепочку после выдач,\lархивировать вещи и снять резервы.\lСверка проводок выполняется контрольным SQL-запросом.\l"];
+
+    edge [style=dashed, color="#759087"];
+    uc01:e -- n1:w; uc02:e -- n2:w; uc03:e -- n3:w; uc04:e -- n4:w;
+
+    legend [shape=plain, style=solid, fixedsize=false, width=0, height=0, pos="535,1!", fontsize=11,
+        label="Сплошная линия связывает актора с прецедентом. Пунктир присоединяет примечание о SQL."];
+}

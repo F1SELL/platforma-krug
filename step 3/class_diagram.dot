@@ -1,0 +1,56 @@
+digraph Krug {
+  graph [rankdir=LR, splines=polyline, nodesep=0.16, ranksep=0.42, bgcolor="white", margin=0.08, dpi=220, fontname="Arial", newrank=true];
+  node [shape=plain, fontname="Arial", fontsize=13, margin=0];
+  edge [fontname="Arial", fontsize=10, arrowsize=0.7, color="#303030"];
+  subgraph cluster_api {
+    label="REST-контроллеры"; color="#777777"; style="solid"; fontsize=13;
+    auth [label=<<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5"><TR><TD><B>AuthApi</B></TD></TR><HR/><TR><TD>register(), resend(), me()</TD></TR></TABLE>>];
+    catalogApi [label=<<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5"><TR><TD><B>CatalogApi</B></TD></TR><HR/><TR><TD>create(), submit(), wish()</TD></TR></TABLE>>];
+    exchangeApi [label=<<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5"><TR><TD><B>ExchangeApi</B></TD></TR><HR/><TR><TD>cycles(), propose(), decide()</TD></TR></TABLE>>];
+    logisticsApi [label=<<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5"><TR><TD><B>LogisticsApi</B></TD></TR><HR/><TR><TD>intake(), plan(), issue()</TD></TR></TABLE>>];
+    disputeApi [label=<<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5"><TR><TD><B>DisputeApi</B></TD></TR><HR/><TR><TD>open(), resolve(), vote()</TD></TR></TABLE>>];
+    accountingApi [label=<<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5"><TR><TD><B>AccountingApi</B></TD></TR><HR/><TR><TD>fund(), storage(), reconcile()</TD></TR></TABLE>>];
+    mediaApi [label=<<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5"><TR><TD><B>MediaApi</B></TD></TR><HR/><TR><TD>item(), transfer(), photo()</TD></TR></TABLE>>];
+    adminApi [label=<<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5"><TR><TD><B>AdministrationApi</B></TD></TR><HR/><TR><TD>profile(), role(), status()</TD></TR></TABLE>>];
+    {rank=same; auth; catalogApi; exchangeApi; logisticsApi; disputeApi; accountingApi; mediaApi; adminApi}
+    auth -> catalogApi -> exchangeApi -> logisticsApi -> disputeApi -> accountingApi -> mediaApi -> adminApi [style=invis, weight=30];
+  }
+  subgraph cluster_services {
+    label="Уровень бизнес-логики"; color="#777777"; fontsize=13;
+    registration [label=<<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5"><TR><TD><B>AccountRegistrationService</B></TD></TR><HR/><TR><TD>register(), activate(), resend()</TD></TR></TABLE>>];
+    catalog [label=<<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5"><TR><TD><B>CatalogService</B></TD></TR><HR/><TR><TD>moderate(), wish(), cancelWish()</TD></TR></TABLE>>];
+    exchange [label=<<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5"><TR><TD><B>ExchangeService</B></TD></TR><HR/><TR><TD>refresh(), propose(), cancel()</TD></TR></TABLE>>];
+    logistics [label=<<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5"><TR><TD><B>LogisticsService</B></TD></TR><HR/><TR><TD>intake(), move(), handover()</TD></TR></TABLE>>];
+    dispute [label=<<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5"><TR><TD><B>DisputeService</B></TD></TR><HR/><TR><TD>resolve(), appeal(), settle()</TD></TR></TABLE>>];
+    account [label=<<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5"><TR><TD><B>AccountingService</B></TD></TR><HR/><TR><TD>transfer(), reconcileAccounts()</TD></TR></TABLE>>];
+    media [label=<<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5"><TR><TD><B>MediaService</B></TD></TR><HR/><TR><TD>add(), read()</TD></TR></TABLE>>];
+    admin [label=<<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5"><TR><TD><B>AdministrationService</B></TD></TR><HR/><TR><TD>role(), status(), audit()</TD></TR></TABLE>>];
+    maintenance [label=<<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5"><TR><TD><B>ExchangeMaintenance</B></TD></TR><HR/><TR><TD>requestMatching(), offers(), daily()</TD></TR></TABLE>>];
+    {rank=same; registration; catalog; exchange; logistics; dispute; account; media; admin; maintenance}
+    registration -> catalog -> exchange -> logistics -> dispute -> account -> media -> admin -> maintenance [style=invis, weight=30];
+  }
+  subgraph cluster_storage {
+    label="Хранилище"; color="#777777"; fontsize=13;
+    store [label=<<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5"><TR><TD><B>ExchangeStore</B></TD></TR><HR/><TR><TD>refresh(), cycles(), propose()<BR/>decide(), expire(), intake()<BR/>complete(), rows(), change()</TD></TR></TABLE>>];
+    jdbc [label=<<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5"><TR><TD><B>JdbcTemplate</B></TD></TR><HR/><TR><TD>query(), update()</TD></TR></TABLE>>];
+    db [label=<<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5"><TR><TD><B>PostgreSQL</B></TD></TR><HR/><TR><TD>22 таблицы<BR/>PL/pgSQL, ограничения</TD></TR></TABLE>>];
+    store -> jdbc;
+    jdbc -> db [label="SELECT / CALL"];
+  }
+  actor [label=<<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5"><TR><TD><B>CurrentParticipant</B></TD></TR><HR/><TR><TD>get(authentication)<BR/>Actor.require()</TD></TR></TABLE>>];
+  security [label=<<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5"><TR><TD><B>SecurityConfiguration</B></TD></TR><HR/><TR><TD>userDetailsService()<BR/>securityFilterChain()</TD></TR></TABLE>>];
+  events [label=<<TABLE BORDER="1" CELLBORDER="0" CELLSPACING="0" CELLPADDING="5"><TR><TD><B>MatchingRequested</B></TD></TR><HR/><TR><TD>itemId: long</TD></TR></TABLE>>];
+  auth -> registration;
+  catalogApi -> catalog; exchangeApi -> exchange; logisticsApi -> logistics; disputeApi -> dispute;
+  accountingApi -> account; mediaApi -> media; adminApi -> admin;
+  registration -> jdbc;
+  {catalog exchange logistics dispute account media admin maintenance} -> store;
+  auth -> actor [style=dashed,constraint=false];
+  actor -> jdbc [style=dashed];
+  security -> jdbc [style=dashed];
+  catalog -> events [style=dashed,constraint=false];
+  exchange -> events [style=dashed,constraint=false];
+  events -> maintenance [style=dashed,label="AFTER_COMMIT",constraint=false];
+  {rank=same; actor; registration}
+  {rank=same; events; store}
+}

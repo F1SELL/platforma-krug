@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="ru" xmlns:th="http://www.thymeleaf.org">
+<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>КРУГ — цепочка</title><link rel="stylesheet" th:href="@{/css/krug.css}"></head>
+<body>
+<header th:replace="~{fragments :: header}"></header>
+<main class="page-shell narrow">
+    <a class="back-link" th:href="@{/}">← Вернуться на рабочий стол</a>
+    <div th:if="${message}" class="notice success" th:text="${message}"></div>
+    <div th:if="${error}" class="notice error" th:text="${error}"></div>
+    <section class="hero small">
+        <div><p class="eyebrow" th:text="${'Цепочка #' + detail.chain.id}">Цепочка #1</p><h1 th:text="${'Версия ' + detail.chain.versionNumber}">Версия 1</h1><p class="lead" th:text="${(detail.chain.status == 'SUPERSEDED' ? 'Архивная версия' : detail.chain.status) + ' · прогресс ' + detail.chain.progressPercent + '%'}">CONFIRMED · прогресс 0%</p></div>
+        <div class="decision-box" th:if="${#lists.contains(actor.roles, 'Участник') and #lists.contains(detail.participants.![participantId], actor.id) and detail.chain.status == 'AWAITING_CONFIRMATION'}">
+            <span>Ваше решение</span>
+            <form method="post" th:action="@{'/chains/' + ${detail.chain.versionId} + '/decision'}"><input type="hidden" name="decision" value="ACCEPTED"><button class="button" type="submit">Подтвердить участие</button></form>
+            <form method="post" th:action="@{'/chains/' + ${detail.chain.versionId} + '/decision'}"><input type="hidden" name="decision" value="REJECTED"><button class="button secondary" type="submit">Отклонить предложение</button></form>
+        </div>
+    </section>
+    <section class="panel" th:if="${detail.versions.size() > 1}">
+        <div class="panel-heading"><div><p class="eyebrow">История маршрута</p><h2>Версии цепочки</h2></div></div>
+        <div class="actions"><a class="button tiny secondary" th:each="version : ${detail.versions}"
+             th:href="@{'/chains/' + ${version.id}}"
+             th:text="${'Версия ' + version.number + (version.current ? ' · текущая' : ' · архив')}"
+             th:aria-current="${version.id == detail.chain.versionId ? 'page' : null}">Версия 1</a></div>
+    </section>
+    <section class="panel">
+        <div class="panel-heading"><div><p class="eyebrow">Согласование</p><h2>Участники версии</h2></div></div>
+        <div class="participant-row" th:each="participant : ${detail.participants}"><div><strong th:text="${participant.name}">Анна Смирнова</strong><span th:text="${participant.decisionStatus + ' · резерв ' + participant.holdAmount + ' баллов'}">ACCEPTED · резерв 200</span></div><span class="status ok" th:text="${participant.holdStatus}">RESERVED</span></div>
+    </section>
+    <section class="panel">
+        <div class="panel-heading"><div><p class="eyebrow">Логистика</p><h2>Звенья передачи</h2></div></div>
+        <article class="link-card" th:each="link : ${detail.links}">
+            <div class="link-title"><strong th:text="${link.itemTitle}">Электронная книга</strong><span class="status" th:text="${link.deliveryStatus}">NOT_STARTED</span></div>
+            <p th:text="${link.sender + ' → ' + link.recipient}">Анна Смирнова → Борис Иванов</p>
+            <small th:text="${link.sourcePoint + ' → ' + link.destinationPoint}">Пункт на Невском → Пункт на Васильевском</small>
+            <small th:text="${'Приёмка оператором: ' + link.intakeStatus + ' · решение получателя: ' + link.acceptanceStatus}">Приёмка оператором: PENDING</small>
+            <small class="notice error" th:if="${link.storageFeeDue != null and link.storageFeeDue > 0}"
+                   th:text="${'Неоплаченный тариф хранения: ' + link.storageFeeDue + ' баллов'}">Неоплаченный тариф хранения</small>
+            <div class="link-actions" th:if="${detail.chain.status != 'SUPERSEDED' and link.shipmentId != null and (#lists.contains(actor.roles, 'Оператор логистики') or #lists.contains(actor.roles, 'Администратор'))}">
+                <form class="form-grid" th:if="${link.shipmentStatus == 'PLANNED' and link.intakeStatus != 'ACCEPTED'}" method="post" th:action="@{'/links/' + ${link.id} + '/intake'}">
+                    <input type="hidden" name="versionId" th:value="${detail.chain.versionId}">
+                    <label>Состояние вещи<select name="condition" required><option value="NEW">Новое</option><option value="GOOD">Хорошее</option><option value="USED">Использованное</option><option value="DAMAGED">Повреждённое</option></select></label>
+                    <label>Примечание<input name="note" placeholder="Причина отказа, если есть"></label>
+                    <div class="wide"><button class="button tiny" name="status" value="ACCEPTED" type="submit">Принять вещь</button> <button class="button tiny secondary" name="status" value="REJECTED" type="submit">Отказать в приёмке</button></div>
+                </form>
+                <form th:if="${link.shipmentStatus == 'PLANNED' or link.shipmentStatus == 'INCIDENT'}" method="post" th:action="@{'/shipments/' + ${link.shipmentId} + '/status'}"><input type="hidden" name="versionId" th:value="${detail.chain.versionId}"><input type="hidden" name="status" value="IN_TRANSIT"><button class="button tiny" type="submit">Отправить в путь</button></form>
+                <form th:if="${link.shipmentStatus == 'IN_TRANSIT'}" method="post" th:action="@{'/shipments/' + ${link.shipmentId} + '/status'}"><input type="hidden" name="versionId" th:value="${detail.chain.versionId}"><input type="hidden" name="status" value="ARRIVED"><button class="button tiny" type="submit">Принять в пункте назначения</button></form>
+                <form th:if="${link.shipmentStatus == 'PLANNED' or link.shipmentStatus == 'IN_TRANSIT'}" method="post" th:action="@{'/shipments/' + ${link.shipmentId} + '/status'}"><input type="hidden" name="versionId" th:value="${detail.chain.versionId}"><input type="hidden" name="status" value="INCIDENT"><input name="incident" required placeholder="Описание инцидента"><button class="button tiny secondary" type="submit">Зафиксировать инцидент</button></form>
+            </div>
+            <form class="form-grid" th:if="${detail.chain.status != 'SUPERSEDED' and actor.id == link.recipientId and link.deliveryStatus == 'READY_FOR_PICKUP' and #lists.contains(actor.roles, 'Участник')}" method="post" th:action="@{'/links/' + ${link.id} + '/pickup'}">
+                <input type="hidden" name="versionId" th:value="${detail.chain.versionId}">
+                <label>Код выдачи<input name="code" autocomplete="one-time-code" required></label>
+                <label>Фактическое состояние<select name="condition" required><option value="NEW">Новое</option><option value="GOOD">Хорошее</option><option value="USED">Использованное</option><option value="DAMAGED">Повреждённое</option></select></label>
+                <div class="wide"><button class="button tiny" type="submit">Подтвердить получение</button></div>
+            </form>
+            <form class="form-grid" th:if="${detail.chain.status != 'SUPERSEDED' and actor.id == link.recipientId and link.deliveryStatus == 'READY_FOR_PICKUP' and #lists.contains(actor.roles, 'Участник')}" method="post" th:action="@{'/links/' + ${link.id} + '/refuse'}">
+                <input type="hidden" name="versionId" th:value="${detail.chain.versionId}">
+                <label>Код выдачи<input name="code" autocomplete="one-time-code" required></label>
+                <label>Причина отказа<input name="reason" maxlength="200" required></label>
+                <label>Подробности<textarea name="description" rows="2"></textarea></label>
+                <div class="wide"><button class="button tiny secondary" type="submit">Отказаться и открыть спор</button></div>
+            </form>
+            <form class="form-grid" th:if="${detail.chain.status != 'SUPERSEDED' and #lists.contains(actor.roles, 'Участник') and #lists.contains(detail.participants.![participantId], actor.id) and link.finalOutcome == null}" method="post" th:action="@{/disputes}">
+                <input type="hidden" name="versionId" th:value="${detail.chain.versionId}"><input type="hidden" name="linkId" th:value="${link.id}">
+                <label>Причина претензии<input name="reason" required maxlength="200"></label><label>Описание<textarea name="description" rows="2"></textarea></label>
+                <div class="wide"><button class="button tiny secondary" type="submit">Зарегистрировать спор</button></div>
+            </form>
+        </article>
+    </section>
+</main>
+</body></html>

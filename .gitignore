@@ -1,0 +1,30 @@
+# Build artifacts and dependencies
+app/target/
+frontend/node_modules/
+frontend/dist/
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.idea/
+.vscode/
+.DS_Store
+*.log
+
+# Local credentials and data
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.jks
+*.p12
+*.dump
+*.backup
+*.zip
+*.csv
+*.war
+*.jar
+
+# Draft and reference materials
+.report_revision/
