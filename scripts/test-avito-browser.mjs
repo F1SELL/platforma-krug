@@ -2,16 +2,20 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import {createRequire} from 'node:module';
-const require = createRequire(import.meta.url);
-const {chromium} = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
-const base = process.env.KRUG_TEST_URL || 'http://127.0.0.1:18081';
-if (base !== 'http://127.0.0.1:18081') throw new Error('Use isolated Avito test application');
-const items = JSON.parse(await fs.readFile(process.argv[2], 'utf8'));
-assert(items.length>=4 && items.length<=8);
 const mode=process.env.KRUG_UI_MODE||'mixed';
-assert(['mixed','exact','category','choice'].includes(mode));
+assert(['mixed','exact','category','choice','full'].includes(mode));
+const full=mode==='full' ? await import('./krug-e2e.mjs') : null;
+const base = process.env.KRUG_TEST_URL || 'http://127.0.0.1:18081';
+if (full) {
+  full.checkConfig(process.env);
+  assert(!process.argv[2],'Full mode registers its own participants and takes no fixture');
+} else if (base !== 'http://127.0.0.1:18081') throw new Error('Use isolated Avito test application');
+const fixture=full ? null : JSON.parse(await fs.readFile(process.argv[2],'utf8'));
+if (!full) assert(fixture.length>=4 && fixture.length<=8);
 const decision=process.env.KRUG_UI_DECISION||'accept';
 assert(['accept','decline'].includes(decision));
+const require = createRequire(import.meta.url);
+const {chromium} = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const password = process.env.KRUG_DEMO_PASSWORD || 'Krug-demo-2026!';
 const browser = await chromium.launch({headless:true,
   ...(process.env.CHROME_EXECUTABLE ? {executablePath:process.env.CHROME_EXECUTABLE} : {})});
@@ -21,17 +25,31 @@ let navigation=0;
 
 function escapeRegex(value) {return value.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');}
 
-async function login(id) {
-  if (pages.has(id)) return pages.get(id);
+async function newPage() {
   const context = await browser.newContext({viewport:{width:1440,height:1000}});
+  if (full) await context.route('**/*',route=>{
+    const url=new URL(route.request().url());
+    return url.origin===base ? route.continue() : route.abort();
+  });
   const page = await context.newPage();
-  page.on('pageerror', error => errors.push(error.message));
+  page.on('pageerror', error => errors.push(full?'Browser script error':error.message));
   page.setDefaultTimeout(20000);
-  await page.goto(base+'/login');
-  await page.getByLabel('Электронная почта').fill('demo-'+id+'@example.test');
-  await page.getByLabel('Пароль').fill(password);
+  return page;
+}
+
+async function signIn(page,email,secret) {
+  await page.getByLabel('Электронная почта').fill(email);
+  await page.getByLabel('Пароль').fill(secret);
   await page.getByRole('button',{name:'Войти',exact:true}).click();
   await page.getByRole('navigation',{name:'Разделы'}).waitFor();
+}
+
+async function login(id) {
+  if (pages.has(id)) return pages.get(id);
+  if (full) assert([8,10].includes(id),'Missing registered participant session');
+  const page=await newPage();
+  await page.goto(base+'/login');
+  await signIn(page,'demo-'+id+'@example.test',password);
   pages.set(id,page);
   return page;
 }
@@ -41,15 +59,19 @@ async function go(page, hash, heading) {
   await page.getByRole('heading',{name:heading,exact:true}).first().waitFor();
 }
 async function postUI(page, path, button, status=200) {
-  const responsePromise = page.waitForResponse(r => r.request().method()==='POST' &&
-    new URL(r.url()).pathname===path);
-  await button.click();
-  const response = await responsePromise;
-  if (response.status()!==status) throw new Error(path+' returned '+response.status()+': '+await response.text());
+  const [response]=await Promise.all([
+    page.waitForResponse(r=>r.request().method()==='POST' && new URL(r.url()).pathname===path),
+    button.click()
+  ]);
+  if (response.status()!==status) {
+    const message=path+' returned '+response.status()+', expected '+status;
+    if (full) throw new full.FlowError(message);
+    throw new Error(message);
+  }
   return status===204 ? null : await response.json();
 }
-async function openItem(page, item, mine) {
-  await go(page,mine?'mine':'catalog',mine?'Мои вещи':'Каталог');
+async function openItem(page, item, section) {
+  await go(page,section,{mine:'Мои вещи',catalog:'Каталог',moderation:'Модерация'}[section]);
   await page.getByLabel('Поиск по названию и описанию').fill(item.title);
   const search=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/items/search'&&new URL(r.url()).searchParams.get('query')===item.title.trim());
   await page.getByRole('button',{name:'Найти вещи'}).click();
@@ -75,7 +97,7 @@ async function openItem(page, item, mine) {
 }
 async function saveWish(source,target,exact) {
   const page=await login(source.owner_id);
-  const dialog=await openItem(page,exact?target:source,!exact);
+  const dialog=await openItem(page,exact?target:source,exact?'catalog':'mine');
   if (exact) {
     await dialog.locator('summary').filter({hasText:'Хочу именно эту вещь'}).click();
     await dialog.getByLabel('Что готовы отдать').selectOption(String(source.id));
@@ -88,10 +110,12 @@ async function saveWish(source,target,exact) {
   await postUI(page,'/api/items/'+source.id+'/wishes',dialog.getByRole('button',{name:'Сохранить желание'}),201);
   await dialog.getByRole('status').filter({hasText:'Желание сохранено'}).waitFor();
 }
-async function chooseFromPreview(source,target) {
+async function chooseFromPreview(source,target,items) {
   const page=await login(source.owner_id);
-  const dialog=await openItem(page,source,true);
+  const dialog=await openItem(page,source,'mine');
   const pick=dialog.getByRole('checkbox',{name:'Выбрать «'+target.title+'»',exact:true});
+  await pick.waitFor();
+  const snapshot=full ? await full.observeOpenChoice(items) : null;
   await pick.check();
   const itemPath='/api/items/'+source.id;
   const before=await (await page.request.get(base+itemPath)).json();
@@ -104,7 +128,9 @@ async function chooseFromPreview(source,target) {
   assert.equal(active.length,1);
   assert.deepEqual(result.ids,[active[0].id]);
   assert.equal(active[0].target_item_id,target.id);
-  assert.equal(after.item.reserved,false);
+  // With maintenance enabled the scheduler may already have reserved the entire ring.
+  if (!full) assert.equal(after.item.reserved,false);
+  return snapshot;
 }
 async function chainDetail(page,chain) {
   await go(page,'exchanges/'+chain,'Условия обмена');
@@ -146,13 +172,7 @@ async function chooseShipmentItems(page,planner,ids,transfers) {
   await planner.getByText('Выбрано '+ids.length+' из 50',{exact:true}).waitFor();
 }
 
-try {
-  for (let i=0;i<items.length;i++) {
-    if (mode==='choice'&&i===items.length-1) await chooseFromPreview(items[i],items[0]);
-    else await saveWish(items[i],items[(i+1)%items.length],mode==='choice'||mode==='exact'||(mode==='mixed'&&i===0));
-  }
-  console.log('Browser: '+items.length+' wishes saved ('+mode+')');
-  const lead=await login(items[0].owner_id);
+async function proposeFixture(lead,items) {
   // Maintenance is intentionally disabled on this isolated fixture. Initiate matching through
   // the existing owner API, then use the real proposal in the participant's cabinet.
   const csrfResponse=await lead.request.get(base+'/api/auth/csrf');
@@ -166,6 +186,19 @@ try {
   const proposal=await lead.request.post(base+'/api/exchanges/proposals/'+items[0].id,{headers,data:{maxItems:items.length}});
   assert.equal(proposal.status(),200);
   const {chainId:chain}=await proposal.json();
+  return chain;
+}
+
+try {
+  const items=full ? await full.prepare({newPage,signIn,login,pages,go,postUI,openItem}) : fixture;
+  let snapshot;
+  for (let i=0;i<items.length;i++) {
+    if ((full||mode==='choice') && i===items.length-1) snapshot=await chooseFromPreview(items[i],items[0],items);
+    else await saveWish(items[i],items[(i+1)%items.length],Boolean(full)||mode==='choice'||mode==='exact'||(mode==='mixed'&&i===0));
+  }
+  console.log('Browser: '+items.length+' wishes saved ('+mode+')');
+  const lead=await login(items[0].owner_id);
+  const chain=full ? await full.waitForAutomaticChain(items) : await proposeFixture(lead,items);
   assert(chain);
   console.log('Browser: proposal '+chain);
   await go(lead,'exchanges/pending','Ждут моего ответа');
@@ -182,6 +215,10 @@ try {
     const pair=page.locator('.exchange-pair');
     const own=before.links.find(link=>link.offered_item_id===row.id);
     assert(own);
+    if (full) {
+      assert.equal(own.offered_owner_id,row.owner_id);
+      assert.equal(own.desired_item_id,items[(i+1)%items.length].id);
+    }
     await pair.getByRole('heading',{name:'Вы отдаёте'}).waitFor();
     await pair.getByRole('heading',{name:'Вы получаете'}).waitFor();
     await pair.locator('.exchange-side').nth(0).getByRole('link',{name:new RegExp(escapeRegex(own.offered_title))}).waitFor();
@@ -240,6 +277,7 @@ try {
     const operator=await login(8);
     const agreed=await chainDetail(operator,chain);
     assert.equal(agreed.transfers.length,items.length);
+    if (full) full.checkRoutes(items,agreed.transfers);
     console.log('Browser: '+items.length+' consents');
     await go(lead,'transfers/mine','Мои передачи');
     const ownedTransfer=agreed.transfers.find(t=>t.sender_id===items[0].owner_id);
@@ -353,9 +391,16 @@ try {
     const historyDialog=lead.getByRole('dialog',{name:'Карточка вещи'});
     await historyDialog.locator('img').first().evaluate(img=>img.decode());
     assert.deepEqual(errors,[]);
+    if (full) await full.assertCompleted(items,chain,snapshot);
     console.log('PASS browser: normal login, real photos, '+mode+' wishes, '+items.length+'-way cycle, all consents, intake, shipments, pickup codes, complete. Chain '+chain);
   }
 } catch(error) {
+  if (full) {
+    // Playwright diagnostics, page HTML and screenshots can contain one-time codes.
+    if (error instanceof full.FlowError || error instanceof full.DatabaseCheckError) throw error;
+    const location=error.stack?.match(/(?:test-avito-browser|krug-e2e(?:-db)?)\.mjs:\d+:\d+/)?.[0];
+    throw new Error('Full E2E failed at '+(location??'browser startup')+' ('+error.name+')');
+  }
   await fs.mkdir('/tmp/krug-browser-failure',{recursive:true});
   for (const [id,page] of pages) {
     await page.screenshot({path:'/tmp/krug-browser-failure/'+id+'.png',fullPage:false}).catch(()=>{});
