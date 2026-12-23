@@ -2,6 +2,7 @@ package ru.itmo.krug.service;
 
 import java.util.Collections;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -10,6 +11,7 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.event.TransactionalEventListener;
 import org.springframework.transaction.support.TransactionTemplate;
+import ru.itmo.krug.domain.ExchangeBatchOptimizer;
 import ru.itmo.krug.repository.ExchangeStore;
 
 @Component
@@ -56,7 +58,8 @@ class ExchangeMaintenance {
             var page=store.rows("""
                     SELECT i.id FROM @krug@.items i
                     WHERE i.id>? AND i.availability_status='AVAILABLE' AND i.moderation_status='APPROVED'
-                    AND EXISTS(SELECT 1 FROM @krug@.wishes w WHERE w.item_id=i.id AND w.status='ACTIVE')
+                    AND EXISTS(SELECT 1 FROM @krug@.wishes w WHERE w.item_id=i.id AND w.status='ACTIVE'
+                               AND w.category_id IS NOT NULL)
                     AND NOT EXISTS(SELECT 1 FROM @krug@.item_reservations ir WHERE ir.item_id=i.id)
                     ORDER BY i.id LIMIT ?
                     """,scanCursor,remaining);
@@ -67,30 +70,25 @@ class ExchangeMaintenance {
             }
             if (page.size()<remaining) scanCursor=0;
         }
-        Set<Long> attempted=new LinkedHashSet<>();
-        candidates.forEach(id -> {
+        var cycles=ExchangeBatchOptimizer.discover(candidates, this::readyCycles);
+        var selection=ExchangeBatchOptimizer.select(cycles);
+        for (var cycle : selection.cycles()) {
             try {
-                // Ask SQL for one eligible path, including category wishes and alternatives.
-                // Start at the open item requested by an explicit wish so that all
-                // competing interests are ranked before reservations are acquired.
-                Long start=store.id("""
-                        SELECT (SELECT coalesce((
-                            SELECT c.item_ids[edge.pos]
-                            FROM generate_subscripts(c.wish_ids,1) AS edge(pos)
-                            JOIN @krug@.wishes current_wish ON current_wish.id=c.wish_ids[edge.pos]
-                            JOIN @krug@.wishes incoming ON incoming.id=c.wish_ids[
-                                CASE WHEN edge.pos=1 THEN cardinality(c.wish_ids) ELSE edge.pos-1 END]
-                            WHERE current_wish.category_id IS NULL AND incoming.category_id IS NOT NULL
-                            ORDER BY edge.pos LIMIT 1
-                        ),c.item_ids[1])
-                        FROM @krug@.krug_search_cycles(?,?,?,1,true) c)
-                        """,id,settings.tolerance(),settings.maxItems());
-                if (start!=null && attempted.add(start))
-                    transactions.executeWithoutResult(tx -> store.propose(start,settings.tolerance(),settings.maxItems(),settings.confirmationHours()));
+                transactions.executeWithoutResult(tx -> store.publishCycle(cycle,settings.tolerance(),
+                        settings.maxItems(),settings.confirmationHours()));
             } catch (RuntimeException error) {
-                LOG.warn("Автоматический подбор отложен для вещи {}",id,error);
+                LOG.warn("Автоматическая публикация отложена для круга {}",cycle.itemIds(),error);
             }
-        });
+        }
+    }
+
+    private List<ExchangeBatchOptimizer.Cycle> readyCycles(long itemId) {
+        try {
+            return store.readyCycles(itemId,settings.tolerance(),settings.maxItems());
+        } catch (RuntimeException error) {
+            LOG.warn("Автоматический подбор отложен для вещи {}",itemId,error);
+            return List.of();
+        }
     }
 
     @Scheduled(cron="${krug.maintenance.daily:0 0 2 * * *}",zone="Europe/Moscow")

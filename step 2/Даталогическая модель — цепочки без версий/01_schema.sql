@@ -536,6 +536,9 @@ BEGIN
         PERFORM i.id FROM items i WHERE i.id IN (
             SELECT e.offered_item_id FROM v_chain_links e WHERE e.chain_id = NEW.id
         ) ORDER BY i.id FOR SHARE;
+        PERFORM w.id FROM wishes w WHERE w.id IN (
+            SELECT e.wish_id FROM v_chain_links e WHERE e.chain_id = NEW.id
+        ) ORDER BY w.id FOR SHARE;
         PERFORM p.id FROM participants p WHERE p.id IN (
             SELECT e.offered_owner_id FROM v_chain_links e WHERE e.chain_id = NEW.id
         ) ORDER BY p.id FOR SHARE;
@@ -570,11 +573,7 @@ BEGIN
                     SELECT 1 FROM participant_roles pr JOIN roles r ON r.id = pr.role_id AND r.code = 'PARTICIPANT'
                     WHERE pr.participant_id = b.owner_id
                 )
-                OR (w.category_id IS NOT NULL AND w.category_id <> b.category_id)
-                OR (w.category_id IS NULL AND EXISTS (
-                    SELECT 1 FROM wishes explicit_wish
-                    WHERE explicit_wish.item_id = a.id AND explicit_wish.status = 'ACTIVE' AND explicit_wish.category_id IS NOT NULL
-                ))
+                OR w.category_id IS NULL OR w.category_id <> b.category_id
                 OR (w.target_item_id IS NOT NULL AND w.target_item_id <> b.id)
                 OR (w.min_value IS NOT NULL AND b.exchange_value < w.min_value)
                 OR (w.max_value IS NOT NULL AND b.exchange_value > w.max_value)

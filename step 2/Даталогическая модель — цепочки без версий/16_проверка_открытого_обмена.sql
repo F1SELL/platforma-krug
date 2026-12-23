@@ -46,13 +46,20 @@ VALUES (-16101,-16001,-16002,-16002,NULL,'ACTIVE',now()-interval '2 days'),
 
 -- Для проверки двух параллельных сессий на отдельной локальной БД:
 -- psql -v krug_concurrency_fixture=1 -f 16_проверка_открытого_обмена.sql
--- Эта ветка сохраняет только фикстуру. Далее в первой сессии выполнить
+-- Эта ветка сохраняет фикстуру уже с явным выбором B. Далее в первой сессии выполнить
 -- BEGIN; SELECT propose_exchange(-16001,20,6); (оставить транзакцию открытой).
 -- Во второй: SELECT propose_exchange(-16003,20,6); должен ждать первую.
 -- После COMMIT первой вторая вернёт NULL; на A–D ровно четыре резерва одного chain_id.
 -- Для проверки rollback первой повторить на новой фикстуре. Вторая сессия
--- после ROLLBACK получит единственный полный резерв. Удалить тестовую БД после опыта.
+-- после ROLLBACK получит единственный полный резерв. Для пакетной публикации
+-- перед COMMIT первой сессии во второй вызвать
+-- SELECT krug_publish_cycle(ARRAY[-16003,-16004,-16001,-16002]::bigint[],
+--   ARRAY[-16103,-16104,-16101,-16112]::bigint[],20,6,interval '1 day');
+-- После COMMIT первой функция должна прервать попытку с SQLSTATE 40001,
+-- после ROLLBACK первой — вернуть ID полного круга. Удалить тестовую БД после опыта.
 \if :{?krug_concurrency_fixture}
+INSERT INTO wishes(id,item_id,category_id,target_item_id,status)
+VALUES (-16112,-16002,-16003,-16003,'ACTIVE');
 COMMIT;
 \quit
 \endif
@@ -63,7 +70,9 @@ DECLARE
     alternative bigint;
     new_offer bigint;
     invalid_offer bigint;
-    draft_wish bigint;
+    independent_offer bigint;
+    stale_cycle record;
+    chain_count bigint;
     unavailable_reason text;
     answer record;
     cycle record;
@@ -90,38 +99,41 @@ BEGIN
     -- Свободный B исключается при отзыве роли или отключении его категории.
     -- Проверяем входящие и исходящие звенья, обычную публикацию и прямой UPDATE
     -- полностью собранной цепочки. Подтранзакция откатит тестовые изменения.
-    FOREACH unavailable_reason IN ARRAY ARRAY['role','category'] LOOP
+    FOREACH unavailable_reason IN ARRAY ARRAY['role','category','marker'] LOOP
         BEGIN
             IF unavailable_reason = 'role' THEN
                 DELETE FROM participant_roles pr USING roles r
                 WHERE pr.role_id=r.id AND r.code='PARTICIPANT' AND pr.participant_id=-16002;
-            ELSE
+            ELSIF unavailable_reason = 'category' THEN
                 UPDATE categories SET is_active=false WHERE id=-16002;
             END IF;
-            IF EXISTS (SELECT 1 FROM krug_live_exchange_edges(20,-16002))
+            IF unavailable_reason <> 'marker' AND (
+                EXISTS (SELECT 1 FROM krug_live_exchange_edges(20,-16002))
                OR EXISTS (SELECT 1 FROM krug_live_exchange_edges(20,-16001)
                           WHERE offered_item_id=-16002 OR desired_item_id=-16002)
                OR EXISTS (SELECT 1 FROM find_exchange_cycles(-16001,20,6))
                OR propose_exchange(-16002,20,6) IS NOT NULL
-               OR propose_exchange(-16001,20,6) IS NOT NULL THEN
+               OR propose_exchange(-16001,20,6) IS NOT NULL) THEN
                 RAISE EXCEPTION USING ERRCODE='XX000', MESSAGE='An unavailable endpoint was eligible: '||unavailable_reason;
             END IF;
-            -- В случае категории публикуем два свободных звена, чтобы
-            -- прежняя проверка явной категории никак не могла скрыть дефект.
-            draft_wish := -16101;
-            IF unavailable_reason = 'category' THEN
-                UPDATE wishes SET status='CANCELLED' WHERE id=-16101;
-                draft_wish := -16111;
+            -- Роль и категорию проверяем с явными желаниями на обоих звеньях,
+            -- отдельно проверяем прямую публикацию при допустимом маркере.
+            IF unavailable_reason <> 'marker' THEN
+                INSERT INTO wishes(id,item_id,category_id,target_item_id,status)
+                VALUES (-16114,-16002,-16001,-16001,'ACTIVE');
             END IF;
             INSERT INTO exchange_chains(value_tolerance,confirmation_deadline)
             VALUES (20,now()+interval '1 day') RETURNING id INTO invalid_offer;
             INSERT INTO possible_links(wish_id,desired_item_id)
-            VALUES (draft_wish,-16002),(-16102,-16001) ON CONFLICT (wish_id,desired_item_id) DO NOTHING;
+            VALUES (-16101,-16002),
+                   (CASE WHEN unavailable_reason = 'marker' THEN -16102 ELSE -16114 END,-16001)
+            ON CONFLICT (wish_id,desired_item_id) DO NOTHING;
             INSERT INTO chain_links(chain_id,possible_link_id,offered_value,desired_value)
             SELECT invalid_offer,pl.id,o.exchange_value,d.exchange_value
             FROM possible_links pl JOIN wishes w ON w.id=pl.wish_id
             JOIN items o ON o.id=w.item_id JOIN items d ON d.id=pl.desired_item_id
-            WHERE (pl.wish_id,pl.desired_item_id) IN ((draft_wish,-16002),(-16102,-16001));
+            WHERE (pl.wish_id,pl.desired_item_id) IN ((-16101,-16002),
+                  (CASE WHEN unavailable_reason = 'marker' THEN -16102 ELSE -16114 END,-16001));
             INSERT INTO chain_participants(chain_id,participant_id,hold_status)
             VALUES (invalid_offer,-16001,'NOT_REQUIRED'),(invalid_offer,-16002,'NOT_REQUIRED');
             INSERT INTO item_reservations(item_id,chain_id,possible_link_id)
@@ -133,7 +145,7 @@ BEGIN
                 RAISE EXCEPTION USING ERRCODE='XX000', MESSAGE='Invalid publication fixture was not fully reserved';
             END IF;
             UPDATE exchange_chains SET status='AWAITING_CONFIRMATION' WHERE id=invalid_offer;
-            RAISE EXCEPTION USING ERRCODE='XX000', MESSAGE='Direct publication accepted unavailable endpoint: '||unavailable_reason;
+            RAISE EXCEPTION USING ERRCODE='XX000', MESSAGE='Direct publication accepted invalid cycle: '||unavailable_reason;
         EXCEPTION WHEN raise_exception THEN
             IF SQLERRM <> 'Одна из вещей или условий желания изменилась после подбора' THEN RAISE; END IF;
         END;
@@ -184,26 +196,94 @@ BEGIN
     UPDATE wishes SET status='CANCELLED' WHERE id=-16113;
     UPDATE wishes SET status='ACTIVE' WHERE id=-16103;
 
+    -- Открытость B допускает предварительные пути, но не публикацию.
+    IF propose_exchange(-16001,20,6) IS NOT NULL OR propose_exchange(-16002,20,6) IS NOT NULL
+       OR EXISTS (SELECT 1 FROM krug_search_cycles_impl(-16001,20,6,100,true,true))
+       OR EXISTS (SELECT 1 FROM item_reservations WHERE item_id BETWEEN -16004 AND -16001) THEN
+        RAISE EXCEPTION 'An explicit choice is required before reserving an open cycle';
+    END IF;
+    BEGIN
+        PERFORM krug_publish_cycle(ARRAY[-16001,-16002,-16003,-16004]::bigint[],
+            ARRAY[-16101,-16102,-16103,-16104]::bigint[],20,6,interval '1 day');
+        RAISE EXCEPTION 'Explicit publication accepted a marker';
+    EXCEPTION WHEN serialization_failure THEN NULL;
+    END;
+    -- Два владельца открыты. После выбора B цепочка всё ещё не готова:
+    -- C тоже должен выбрать встречную вещь. Предпочтение B по категории
+    -- (без конкретного ID) само по себе считается явным интересом.
+    UPDATE wishes SET status='CANCELLED' WHERE id=-16103;
+    INSERT INTO wishes(id,item_id,status) VALUES (-16115,-16003,'ACTIVE');
+    IF NOT EXISTS (SELECT 1 FROM find_exchange_cycles(-16001,20,6)
+                   WHERE cardinality(item_ids)=4 AND wish_ids @> ARRAY[-16102,-16115]::bigint[]) THEN
+        RAISE EXCEPTION 'A cycle with multiple open wishes was not shown';
+    END IF;
+    INSERT INTO wishes(id,item_id,category_id,status,created_at)
+    VALUES (-16112,-16002,-16003,'ACTIVE',clock_timestamp());
+    IF propose_exchange(-16001,20,6) IS NOT NULL THEN
+        RAISE EXCEPTION 'The second open participant must choose a desired item';
+    END IF;
+    UPDATE wishes SET status='CANCELLED' WHERE id=-16115;
+    UPDATE wishes SET status='ACTIVE' WHERE id=-16103;
+    INSERT INTO wishes(id,item_id,category_id,target_item_id,status,created_at)
+    VALUES (-16116,-16002,-16001,-16001,'ACTIVE',clock_timestamp());
+
+    -- Валидация устаревшего кандидата под блокировками. Отмена желания
+    -- откатывается вместе с попыткой публикации в тестовой подтранзакции.
+    SELECT * INTO stale_cycle FROM krug_search_cycles_impl(-16001,20,6,1,true,true);
+    IF stale_cycle.item_ids IS DISTINCT FROM ARRAY[-16001,-16002,-16003,-16004]::bigint[] THEN
+        RAISE EXCEPTION 'Category interest did not make a cycle ready: %',stale_cycle;
+    END IF;
+    SELECT count(*) INTO chain_count FROM exchange_chains;
+    BEGIN
+        UPDATE wishes SET status='CANCELLED' WHERE id=-16112;
+        PERFORM krug_publish_cycle(stale_cycle.item_ids,stale_cycle.wish_ids,20,6,interval '1 day');
+        RAISE EXCEPTION 'Publisher accepted an obsolete wish';
+    EXCEPTION WHEN serialization_failure THEN NULL;
+    END;
+    IF (SELECT count(*) FROM exchange_chains) <> chain_count
+       OR EXISTS (SELECT 1 FROM item_reservations WHERE item_id BETWEEN -16004 AND -16001) THEN
+        RAISE EXCEPTION 'Invalid publication left a chain or reservation';
+    END IF;
+
     first_offer := propose_exchange(-16001,20,6);
     IF first_offer IS NULL OR (SELECT count(*) FROM item_reservations WHERE chain_id=first_offer) <> 4
        OR (SELECT count(*) FROM chain_participants WHERE chain_id=first_offer AND decision_status='PENDING') <> 4
-       OR propose_exchange(-16003,20,6) IS NOT NULL THEN
+       OR propose_exchange(-16003,20,6) IS NOT NULL
+       OR NOT EXISTS (SELECT 1 FROM v_chain_links WHERE chain_id=first_offer AND wish_id=-16112 AND desired_item_id=-16003) THEN
         RAISE EXCEPTION 'Incomplete or conflicting reservations';
     END IF;
-    IF (SELECT count(*) FROM possible_links WHERE wish_id=-16102) <> 1 THEN
-        RAISE EXCEPTION 'Only the chosen free link should be saved';
+    IF EXISTS (SELECT 1 FROM possible_links WHERE wish_id IN (-16102,-16115)) THEN
+        RAISE EXCEPTION 'An open link was saved during publication';
+    END IF;
+    -- Другая готовая цепочка публикуется именно по переданному составу
+    -- (X–W, хотя ручной поиск для X приоритизировал бы X–Z).
+    independent_offer := krug_publish_cycle(ARRAY[-16005,-16008]::bigint[],
+        ARRAY[-16105,-16108]::bigint[],20,6,interval '1 day');
+    IF (SELECT count(*) FROM v_chain_links WHERE chain_id=independent_offer
+        AND wish_id IN (-16105,-16108)) <> 2 THEN
+        RAISE EXCEPTION 'Publisher selected a different cycle for the same start';
+    END IF;
+    SELECT * INTO answer FROM record_exchange_decision(independent_offer,-16008,true);
+    IF answer.chain_status IS DISTINCT FROM 'AWAITING_CONFIRMATION' THEN
+        RAISE EXCEPTION 'Independent circle did not wait for individual decisions';
     END IF;
     SELECT * INTO answer FROM record_exchange_decision(first_offer,-16002,false);
     IF answer.chain_status IS DISTINCT FROM 'CANCELLED'
        OR answer.released_item_ids IS DISTINCT FROM ARRAY[-16004,-16003,-16002,-16001]::bigint[]
        OR EXISTS (SELECT 1 FROM item_reservations WHERE chain_id=first_offer) THEN
-        RAISE EXCEPTION 'Open participant refusal did not release all reservations';
+        RAISE EXCEPTION 'Participant refusal did not release all reservations';
     END IF;
     -- При смене стартовой вещи отвергнутый цикл узнаётся по тем же парам.
-    IF EXISTS (SELECT 1 FROM find_exchange_cycles(-16003,20,6) WHERE receiving_wish_id=-16102
-               AND wish_ids @> ARRAY[-16101,-16102,-16103,-16104]::bigint[] AND cardinality(wish_ids)=4) THEN
+    IF EXISTS (SELECT 1 FROM find_exchange_cycles(-16003,20,6) WHERE receiving_wish_id=-16112
+               AND wish_ids @> ARRAY[-16101,-16112,-16103,-16104]::bigint[] AND cardinality(wish_ids)=4) THEN
         RAISE EXCEPTION 'Rejected cycle returned after rotation';
     END IF;
+    BEGIN
+        PERFORM krug_publish_cycle(ARRAY[-16003,-16004,-16001,-16002]::bigint[],
+            ARRAY[-16103,-16104,-16101,-16112]::bigint[],20,6,interval '1 day');
+        RAISE EXCEPTION 'A direct publication bypassed rejection history';
+    EXCEPTION WHEN serialization_failure THEN NULL;
+    END;
     alternative := propose_exchange(-16001,20,6,interval '1 second');
     IF alternative IS NULL OR (SELECT count(*) FROM item_reservations WHERE chain_id=alternative) <> 2 THEN
         RAISE EXCEPTION 'No alternative cycle after refusal';
@@ -217,18 +297,39 @@ BEGIN
         RAISE EXCEPTION 'Repeated identical proposal after refusal or timeout';
     END IF;
 
-    -- У C вместо явной цели появляется новый свободный маркер. Два свободных
-    -- участника также могут войти в один цикл, а новый wish_id меняет идентичность.
+    IF (SELECT status FROM exchange_chains WHERE id=independent_offer) <> 'AWAITING_CONFIRMATION'
+       OR (SELECT count(*) FROM item_reservations WHERE chain_id=independent_offer) <> 2
+       OR (SELECT decision_status FROM chain_participants
+           WHERE chain_id=independent_offer AND participant_id=-16008) <> 'ACCEPTED' THEN
+        RAISE EXCEPTION 'Rejection or timeout affected an independent cycle';
+    END IF;
+    PERFORM krug_cancel_pending_offer(independent_offer,'Тестовое завершение независимого круга');
+
+    -- Новый свободный маркер не разрешает повтор отвергнутого круга.
+    -- Только новое подходящее явное желание C открывает этот же состав.
     UPDATE wishes SET status='CANCELLED' WHERE id=-16103;
-    INSERT INTO wishes(id,item_id,status,created_at) VALUES (-16123,-16003,'ACTIVE',clock_timestamp());
-    new_offer := propose_exchange(-16001,20,6);
+    INSERT INTO wishes(id,item_id,status,created_at)
+    VALUES (-16124,-16003,'ACTIVE',clock_timestamp());
+    IF propose_exchange(-16001,20,6) IS NOT NULL
+       OR EXISTS (SELECT 1 FROM find_exchange_cycles(-16001,20,6)
+                  WHERE item_ids=ARRAY[-16001,-16002,-16003,-16004]::bigint[]) THEN
+        RAISE EXCEPTION 'A marker permitted a repeated publication';
+    END IF;
+    INSERT INTO wishes(id,item_id,category_id,target_item_id,status,created_at)
+    VALUES (-16123,-16003,-16004,-16004,'ACTIVE',clock_timestamp());
+    SELECT * INTO cycle FROM krug_search_cycles_impl(-16003,20,6,1,true,true);
+    IF cycle.item_ids IS DISTINCT FROM ARRAY[-16003,-16004,-16001,-16002]::bigint[]
+       OR cycle.wish_ids IS DISTINCT FROM ARRAY[-16123,-16104,-16101,-16112]::bigint[] THEN
+        RAISE EXCEPTION 'New explicit wish did not reopen the cycle: %',cycle;
+    END IF;
+    new_offer := krug_publish_cycle(cycle.item_ids,cycle.wish_ids,20,6,interval '1 day');
     IF new_offer IS NULL OR (SELECT count(*) FROM item_reservations WHERE chain_id=new_offer) <> 4
-       OR (SELECT count(*) FROM v_chain_links WHERE chain_id=new_offer AND wish_id IN (-16102,-16123)) <> 2 THEN
-        RAISE EXCEPTION 'Two open wishes did not close a cycle';
+       OR (SELECT count(*) FROM v_chain_links WHERE chain_id=new_offer AND wish_id IN (-16112,-16123)) <> 2 THEN
+        RAISE EXCEPTION 'Selected explicit cycle was not published';
     END IF;
     SELECT * INTO answer FROM record_exchange_decision(new_offer,-16002,true);
     IF answer.chain_status IS DISTINCT FROM 'AWAITING_CONFIRMATION' THEN
-        RAISE EXCEPTION 'Open participants must give an individual decision';
+        RAISE EXCEPTION 'Participants must give an individual decision';
     END IF;
     PERFORM record_exchange_decision(new_offer,-16003,false);
 
@@ -346,6 +447,52 @@ BEGIN
     UPDATE items SET availability_status='ARCHIVED' WHERE id=-16004;
     IF EXISTS (SELECT 1 FROM find_exchange_cycles(-16001,20,6) WHERE -16004=ANY(item_ids)) THEN
         RAISE EXCEPTION 'Archived item included in a cycle';
+    END IF;
+END;
+$$;
+
+-- 101 предварительных путей через маркер имеют более ранний порядок
+-- исходящих звеньев, чем готовый путь. Общий лимит 100 не должен скрыть
+-- готовый путь в отдельном поиске для публикации.
+INSERT INTO categories(id,name) VALUES
+    (-17001,'Большая регрессия: старт'),(-17002,'Большая регрессия: встречные вещи'),
+    (-17003,'Большая регрессия: замыкание');
+INSERT INTO participants(id,email,password_hash,full_name,email_verified,status,default_pickup_point_id)
+SELECT id,'batch-regression-'||id||'@example.test','fixture','Участник '||id,true,'ACTIVE',-16001
+FROM unnest(ARRAY[-17001,-17002,-17003] || ARRAY(SELECT -17010-g FROM generate_series(1,101) g)) AS p(id);
+INSERT INTO participant_roles(participant_id,role_id)
+SELECT p.id,r.id FROM participants p CROSS JOIN roles r
+WHERE p.id BETWEEN -17111 AND -17001 AND r.code='PARTICIPANT';
+INSERT INTO items(id,owner_id,category_id,title,condition,declared_value,moderation_status,availability_status)
+SELECT id,id,CASE WHEN id IN (-17001,-17003) THEN id ELSE -17002 END,
+       'Вещь '||id,'GOOD',8000003000,'APPROVED','AVAILABLE'
+FROM participants WHERE id BETWEEN -17111 AND -17001;
+INSERT INTO wishes(id,item_id,category_id,target_item_id,status)
+VALUES (-17001,-17001,-17002,NULL,'ACTIVE'),
+       (-17002,-17002,-17003,-17003,'ACTIVE'),
+       (-17003,-17003,-17001,-17001,'ACTIVE');
+INSERT INTO wishes(id,item_id,status)
+SELECT id,id,'ACTIVE' FROM items WHERE id BETWEEN -17111 AND -17011;
+
+DO $$
+DECLARE
+    selected record;
+    published bigint;
+BEGIN
+    IF (SELECT count(*) FROM find_exchange_cycles(-17001,0,3)) <> 100
+       OR EXISTS (SELECT 1 FROM find_exchange_cycles(-17001,0,3) WHERE -17002=ANY(item_ids)) THEN
+        RAISE EXCEPTION 'The preliminary result did not reach its limit before the ready path';
+    END IF;
+    SELECT * INTO selected FROM krug_search_cycles_impl(-17001,0,3,8,true,true);
+    IF selected.item_ids IS DISTINCT FROM ARRAY[-17001,-17002,-17003]::bigint[]
+       OR selected.wish_ids IS DISTINCT FROM ARRAY[-17001,-17002,-17003]::bigint[] THEN
+        RAISE EXCEPTION 'The ready search lost a cycle after 100 open paths: %',selected;
+    END IF;
+    published := propose_exchange(-17001,0,3);
+    IF published IS NULL OR (SELECT count(*) FROM item_reservations WHERE chain_id=published) <> 3
+       OR (SELECT count(*) FROM v_chain_links WHERE chain_id=published
+           AND wish_id IN (-17001,-17002,-17003)) <> 3 THEN
+        RAISE EXCEPTION 'Manual publication lost a ready path behind open paths';
     END IF;
 END;
 $$;

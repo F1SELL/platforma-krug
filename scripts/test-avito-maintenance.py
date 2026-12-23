@@ -55,6 +55,45 @@ def avito_group():
     return items
 
 
+def prepare_overlapping_rings():
+    # IDs below 101 put the competing rings on the first cold-start scan.
+    # The mixed pair 16/17 has a separate value band and no explicit return wish.
+    sql("""BEGIN;
+        INSERT INTO items(id,owner_id,category_id,title,condition,declared_value,moderation_status,availability_status)
+        SELECT id,owner_id,11,'Проверка подбора ' || id,'GOOD',
+               CASE WHEN id IN (16,17) THEN 81000000 ELSE 82000000 END,'APPROVED','AVAILABLE'
+        FROM (VALUES (11,4),(12,5),(13,6),(14,7),(15,1),(16,2),(17,3),(18,2)) fixture(id,owner_id);
+        INSERT INTO wishes(item_id,category_id,target_item_id,status)
+        VALUES (11,11,12,'ACTIVE'),(12,11,11,'ACTIVE'),
+               (11,11,13,'ACTIVE'),(13,11,14,'ACTIVE'),(14,11,11,'ACTIVE'),
+               (12,11,15,'ACTIVE'),(15,11,12,'ACTIVE'),
+               (13,11,18,'ACTIVE'),(18,11,13,'ACTIVE'),
+               (16,11,17,'ACTIVE'),(17,NULL,NULL,'ACTIVE');
+        COMMIT;""")
+
+
+def check_overlapping_rings():
+    def reserved():
+        return {tuple(row['items']):row['chain_id'] for row in rows("""
+            SELECT chain_id,array_agg(item_id ORDER BY item_id) AS items
+            FROM item_reservations WHERE item_id BETWEEN 11 AND 18 GROUP BY chain_id""")}
+
+    eventually(lambda:len(reserved())>=2)
+    before=reserved()
+    assert set(before)=={(11,13,14),(12,15)},before
+    declined=before[(11,13,14)]
+    independent=before[(12,15)]
+    assert api.Browser(4).post(f'/api/exchanges/{declined}/decision',{'accepted':False})['status']=='CANCELLED'
+    eventually(lambda:(13,18) in reserved())
+    after=reserved()
+    assert set(after)=={(12,15),(13,18)} and after[(12,15)]==independent,after
+    assert sql(f"SELECT count(*) FROM item_reservations WHERE chain_id={declined}")=='0'
+    # The second chain still accepts decisions under its original ID.
+    assert api.Browser(5).post(f'/api/exchanges/{independent}/decision',{'accepted':True})['status']=='AWAITING_CONFIRMATION'
+    assert not sql('SELECT propose_exchange(16,20,6)')
+    print('PASS cold-start matching, independent reservations, rejection and alternative, open link blocked',flush=True)
+
+
 def prepare(path, synthetic):
     items=api.synthetic_group(rows,4) if synthetic else avito_group()
     ids=','.join(str(r['id']) for r in items)
@@ -76,15 +115,15 @@ def prepare(path, synthetic):
     recovery=[101,102]
     if synthetic:
         # Item 101 is scanned first but its wish for 102 is newer than 103's.
-        # Its second interest has no match. The open owner of 102 must
-        # receive the older compatible category request from 103.
+        # Both 101 and 103 fit 102's explicit category. The earlier request wins.
+        prepare_overlapping_rings()
         sql("""BEGIN;
             UPDATE wishes SET status='CANCELLED' WHERE item_id IN (101,102) AND status='ACTIVE';
             INSERT INTO wishes(item_id,category_id,target_item_id,status)
-            VALUES (101,12,102,'ACTIVE'),(101,125,NULL,'ACTIVE'),(102,NULL,NULL,'ACTIVE');
+            VALUES (101,12,102,'ACTIVE'),(101,125,NULL,'ACTIVE'),(102,11,NULL,'ACTIVE');
             COMMIT;""")
         recovery=[102,103]
-    path.write_text(json.dumps({'items':items,'expired':due[0]['id'],'recovery':recovery},ensure_ascii=False))
+    path.write_text(json.dumps({'items':items,'expired':due[0]['id'],'recovery':recovery,'synthetic':synthetic},ensure_ascii=False))
 
 
 def run(path):
@@ -107,6 +146,8 @@ def run(path):
     assert sql(f"SELECT count(DISTINCT chain_id) FROM item_reservations WHERE item_id IN ({recovery})")=='1'
     expired=fixture['expired']
     eventually(lambda:sql(f"SELECT status='CANCELLED' AND NOT EXISTS(SELECT 1 FROM item_reservations WHERE chain_id={expired}) FROM exchange_chains WHERE id={expired}")=='t')
+    if fixture.get('synthetic'):
+        check_overlapping_rings()
     print(f'PASS automatic matching without calling proposals: 4-item chain {chain}; expired proposal {expired} released',flush=True)
     admin,operator,arbiter=map(api.Browser,(10,8,9))
     for row in items: api.Browser(row['owner_id']).post(f'/api/exchanges/{chain}/decision',{'accepted':True})

@@ -112,11 +112,38 @@ BEGIN
 END;
 $$;
 
+-- История отказов и просрочек для направлений, замыкающихся на указанную вещь.
+-- Административную отмену без отказа или просрочки сюда не включаем.
+CREATE OR REPLACE FUNCTION krug_cycle_rejections(p_item_id bigint)
+RETURNS TABLE (src bigint, chain_id bigint, rejected_at timestamptz)
+LANGUAGE sql STABLE AS $$
+    SELECT closing_link.offered_item_id, old_chain.id,
+           coalesce(rejection.at,
+               (SELECT max(a.created_at) FROM audit_log a WHERE a.entity_type = 'exchange_chains'
+                AND a.entity_id = old_chain.id AND a.action_code = 'EXCHANGE_CANCELLED' AND a.result = 'SUCCESS'),
+               old_chain.confirmation_deadline)
+    FROM v_chain_links closing_link
+    JOIN exchange_chains old_chain ON old_chain.id = closing_link.chain_id
+    CROSS JOIN LATERAL (
+        SELECT max(cp.decision_at) AS at
+        FROM chain_participants cp WHERE cp.chain_id = old_chain.id
+          AND cp.decision_status IN ('REJECTED','EXPIRED')
+    ) rejection
+    WHERE closing_link.desired_item_id = p_item_id AND old_chain.status = 'CANCELLED'
+      AND (rejection.at IS NOT NULL
+           OR (old_chain.cancel_reason IN ('Участник отказался','Истёк срок согласования')
+               AND NOT EXISTS (
+                   SELECT 1 FROM audit_log a WHERE a.entity_type = 'exchange_chains'
+                     AND a.entity_id = old_chain.id AND a.action_code = 'CANCELLATION_REQUEST'
+                     AND a.result = 'SUCCESS'
+               )));
+$$;
+
 -- Поиск от выбранной вещи. Входящие желания фиксируют приоритет замыкания,
 -- а DFS хранит только соседей текущего пути и не материализует граф каталога.
-CREATE OR REPLACE FUNCTION krug_search_cycles(
+CREATE OR REPLACE FUNCTION krug_search_cycles_impl(
     p_item_id bigint, p_tolerance numeric, p_max_items integer,
-    p_limit integer, p_for_proposal boolean
+    p_limit integer, p_for_proposal boolean, p_require_explicit boolean
 ) RETURNS TABLE (item_ids bigint[], wish_ids bigint[], receiving_wish_id bigint, receiving_wish_at timestamptz)
 LANGUAGE plpgsql STABLE AS $$
 DECLARE
@@ -153,8 +180,11 @@ BEGIN
         RAISE EXCEPTION USING ERRCODE='22023', MESSAGE='Размер выборки циклов должен быть от 1 до 100';
     END IF;
 
-    IF NOT EXISTS (SELECT 1 FROM krug_live_exchange_edges(p_tolerance,p_item_id) e
-                   WHERE e.offered_item_id = p_item_id) THEN
+    IF NOT EXISTS (
+        SELECT 1 FROM krug_live_exchange_edges(p_tolerance,p_item_id) e
+        JOIN wishes w ON w.id = e.wish_id
+        WHERE e.offered_item_id = p_item_id AND (NOT p_require_explicit OR w.category_id IS NOT NULL)
+    ) THEN
         RETURN;
     END IF;
 
@@ -170,7 +200,9 @@ BEGIN
             JOIN wishes w ON w.id = e.wish_id
             JOIN items offered ON offered.id = e.offered_item_id
             JOIN items desired ON desired.id = e.desired_item_id
-            WHERE e.desired_item_id = p_item_id AND (NOT p_for_proposal OR (
+            WHERE e.desired_item_id = p_item_id
+              AND (NOT p_require_explicit OR w.category_id IS NOT NULL)
+              AND (NOT p_for_proposal OR (
                 EXISTS (SELECT 1 FROM participants p JOIN pickup_points pt ON pt.id = p.default_pickup_point_id
                         WHERE p.id = e.offered_owner_id AND pt.status = 'ACTIVE')
                 AND EXISTS (SELECT 1 FROM participants p JOIN pickup_points pt ON pt.id = p.default_pickup_point_id
@@ -181,28 +213,9 @@ BEGIN
             FROM incoming
             ORDER BY src, is_open, condition_matches DESC, at, wish
         ), prior_rejections AS (
-            -- Только история направлений, замыкающихся на стартовую вещь.
-            SELECT closing_link.offered_item_id AS src, old_chain.id AS chain_id,
-                   coalesce(rejection.at,
-                       (SELECT max(a.created_at) FROM audit_log a WHERE a.entity_type = 'exchange_chains'
-                        AND a.entity_id = old_chain.id AND a.action_code = 'EXCHANGE_CANCELLED' AND a.result = 'SUCCESS'),
-                       old_chain.confirmation_deadline) AS rejected_at
-            FROM v_chain_links closing_link
-            JOIN primary_wishes best ON best.src = closing_link.offered_item_id
-            JOIN exchange_chains old_chain ON old_chain.id = closing_link.chain_id
-            CROSS JOIN LATERAL (
-                SELECT max(cp.decision_at) AS at
-                FROM chain_participants cp WHERE cp.chain_id = old_chain.id
-                  AND cp.decision_status IN ('REJECTED','EXPIRED')
-            ) rejection
-            WHERE closing_link.desired_item_id = p_item_id AND old_chain.status = 'CANCELLED'
-              AND (rejection.at IS NOT NULL
-                   OR (old_chain.cancel_reason IN ('Участник отказался','Истёк срок согласования')
-                       AND NOT EXISTS (
-                           SELECT 1 FROM audit_log a WHERE a.entity_type = 'exchange_chains'
-                             AND a.entity_id = old_chain.id AND a.action_code = 'CANCELLATION_REQUEST'
-                             AND a.result = 'SUCCESS'
-                       )))
+            SELECT h.src, h.chain_id, h.rejected_at
+            FROM krug_cycle_rejections(p_item_id) h
+            JOIN primary_wishes best ON best.src = h.src
         ), histories AS (
             SELECT src, min(rejected_at) AS first_rejection_at,
                    jsonb_object_agg(chain_id,rejected_at) AS rejections
@@ -216,7 +229,7 @@ BEGIN
         FROM incoming i
         JOIN primary_wishes best ON best.src = i.src
         LEFT JOIN histories h ON h.src = i.src
-        WHERE i.wish = best.wish OR i.at > h.first_rejection_at
+        WHERE i.wish = best.wish OR (NOT i.is_open AND i.at > h.first_rejection_at)
         ORDER BY i.is_open, i.condition_matches DESC, i.at, i.wish
     LOOP
         -- Обратная достижимость до замыкающей вещи. Через EXISTS ищем только
@@ -243,6 +256,7 @@ BEGIN
               AND EXISTS (
                   SELECT 1 FROM wishes w
                   WHERE w.item_id = offered.id AND w.status = 'ACTIVE'
+                    AND (NOT p_require_explicit OR w.category_id IS NOT NULL)
                     AND (w.category_id IS NOT NULL OR NOT EXISTS (
                         SELECT 1 FROM wishes explicit_wish WHERE explicit_wish.item_id = offered.id
                           AND explicit_wish.status = 'ACTIVE' AND explicit_wish.category_id IS NOT NULL
@@ -302,7 +316,7 @@ BEGIN
                 eligible_cycle := last_rejection_at IS NULL;
                 IF NOT eligible_cycle AND EXISTS (
                     SELECT 1 FROM wishes w WHERE w.item_id = ANY(item_ids)
-                      AND w.status = 'ACTIVE' AND w.created_at > last_rejection_at
+                      AND w.status = 'ACTIVE' AND w.category_id IS NOT NULL AND w.created_at > last_rejection_at
                 ) THEN
                     -- Новое подходящее желание после последнего отказа позволяет
                     -- повторно рассмотреть этот цикл. Проверяем его только для
@@ -314,9 +328,8 @@ BEGIN
                     JOIN items desired ON desired.id = e.desired_item_id
                     WHERE e.offered_item_id = item_ids[pair.pos]
                       AND e.desired_item_id = item_ids[1 + pair.pos % depth]
-                      AND e.wish_created_at > last_rejection_at
-                    ORDER BY (w.category_id IS NULL),
-                             (w.desired_condition IS NOT DISTINCT FROM desired.condition) DESC,
+                      AND w.category_id IS NOT NULL AND e.wish_created_at > last_rejection_at
+                    ORDER BY (w.desired_condition IS NOT DISTINCT FROM desired.condition) DESC,
                              e.wish_created_at, e.wish_id
                     LIMIT 1;
                     IF FOUND THEN
@@ -355,6 +368,7 @@ BEGIN
                         JOIN wishes w ON w.id = e.wish_id
                         JOIN items desired ON desired.id = e.desired_item_id
                         WHERE e.offered_item_id = current_item
+                          AND (NOT p_require_explicit OR w.category_id IS NOT NULL)
                           AND e.desired_item_id <> ALL(path_items) AND e.desired_owner_id <> ALL(path_owners)
                           AND (e.desired_owner_id <> closing.owner OR e.desired_item_id = closing.src)
                           AND (depth + 1 < p_max_items OR e.desired_item_id = closing.src)
@@ -392,6 +406,15 @@ BEGIN
 END;
 $$;
 
+-- Прежняя сигнатура сохраняет предварительный поиск, включая открытые звенья.
+CREATE OR REPLACE FUNCTION krug_search_cycles(
+    p_item_id bigint, p_tolerance numeric, p_max_items integer,
+    p_limit integer, p_for_proposal boolean
+) RETURNS TABLE (item_ids bigint[], wish_ids bigint[], receiving_wish_id bigint, receiving_wish_at timestamptz)
+LANGUAGE sql STABLE AS $$
+    SELECT * FROM krug_search_cycles_impl(p_item_id,p_tolerance,p_max_items,p_limit,p_for_proposal,false);
+$$;
+
 CREATE OR REPLACE FUNCTION find_exchange_cycles(
     p_item_id bigint, p_tolerance numeric, p_max_items integer DEFAULT 6
 ) RETURNS TABLE (item_ids bigint[], wish_ids bigint[], receiving_wish_id bigint, receiving_wish_at timestamptz)
@@ -399,16 +422,16 @@ LANGUAGE sql STABLE AS $$
     SELECT * FROM krug_search_cycles(p_item_id,p_tolerance,p_max_items,100,true);
 $$;
 
-CREATE OR REPLACE FUNCTION propose_exchange(
-    p_item_id bigint, p_tolerance numeric, p_max_items integer DEFAULT 6,
-    p_confirmation_window interval DEFAULT interval '24 hours'
+CREATE OR REPLACE FUNCTION krug_publish_cycle(
+    p_item_ids bigint[], p_wish_ids bigint[], p_tolerance numeric,
+    p_max_items integer, p_confirmation_window interval
 ) RETURNS bigint LANGUAGE plpgsql AS $$
 DECLARE
-    selected record;
     created_chain bigint;
     cycle_size integer;
     available_edges bigint;
     reserved_count integer;
+    last_rejection_at timestamptz;
 BEGIN
     PERFORM krug_check_search_limits(p_tolerance, p_max_items);
     IF p_confirmation_window IS NULL OR p_confirmation_window <= interval '0 second'
@@ -416,43 +439,70 @@ BEGIN
         RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'Срок согласования должен быть больше нуля и не больше 30 дней';
     END IF;
 
-    -- Общая очередь публикации для учебной базы. Все подборы используют этот
-    -- ключ, поэтому пересекающиеся циклы не конкурируют за резерв до ранжирования.
+    cycle_size := cardinality(p_item_ids);
+    IF p_item_ids IS NULL OR p_wish_ids IS NULL
+       OR cycle_size NOT BETWEEN 2 AND p_max_items
+       OR cardinality(p_wish_ids) <> cycle_size
+       OR array_ndims(p_item_ids) <> 1 OR array_ndims(p_wish_ids) <> 1
+       OR array_lower(p_item_ids,1) <> 1 OR array_lower(p_wish_ids,1) <> 1
+       OR array_position(p_item_ids,NULL) IS NOT NULL OR array_position(p_wish_ids,NULL) IS NOT NULL
+       OR (SELECT count(DISTINCT id) FROM unnest(p_item_ids) AS i(id)) <> cycle_size THEN
+        RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'Нужен замкнутый цикл разных вещей и по одному желанию на вещь';
+    END IF;
+
+    -- Общая очередь публикации для учебной базы.
     PERFORM pg_advisory_xact_lock(758732, 1);
 
-    PERFORM refresh_exchange_candidates(p_item_id, p_tolerance);
-    SELECT cycle.* INTO selected
-    FROM krug_search_cycles(p_item_id,p_tolerance,p_max_items,1,true) cycle;
-    IF NOT FOUND THEN RETURN NULL; END IF;
-    cycle_size := cardinality(selected.item_ids);
-
     -- Стабильный порядок блокировок, затем сверка с живыми данными.
-    PERFORM i.id FROM items i WHERE i.id = ANY(selected.item_ids) ORDER BY i.id FOR UPDATE;
-    PERFORM w.id FROM wishes w WHERE w.item_id = ANY(selected.item_ids) ORDER BY w.id FOR UPDATE;
+    PERFORM i.id FROM items i WHERE i.id = ANY(p_item_ids) ORDER BY i.id FOR UPDATE;
+    IF (SELECT count(DISTINCT i.owner_id) FROM items i WHERE i.id = ANY(p_item_ids)) <> cycle_size THEN
+        RAISE EXCEPTION USING ERRCODE = '40001', MESSAGE = 'Состав участников изменился, повторите подбор';
+    END IF;
+    PERFORM w.id FROM wishes w WHERE w.item_id = ANY(p_item_ids) ORDER BY w.id FOR UPDATE;
     PERFORM p.id FROM participants p
-    WHERE p.id IN (SELECT i.owner_id FROM items i WHERE i.id = ANY(selected.item_ids))
+    WHERE p.id IN (SELECT i.owner_id FROM items i WHERE i.id = ANY(p_item_ids))
     ORDER BY p.id FOR SHARE;
     PERFORM pr.participant_id FROM participant_roles pr JOIN roles r ON r.id = pr.role_id
     WHERE r.code = 'PARTICIPANT'
-      AND pr.participant_id IN (SELECT i.owner_id FROM items i WHERE i.id = ANY(selected.item_ids))
+      AND pr.participant_id IN (SELECT i.owner_id FROM items i WHERE i.id = ANY(p_item_ids))
     ORDER BY pr.participant_id FOR SHARE OF pr, r;
     PERFORM point.id FROM pickup_points point
     WHERE point.id IN (SELECT p.default_pickup_point_id FROM participants p
-                       JOIN items i ON i.owner_id = p.id WHERE i.id = ANY(selected.item_ids))
+                       JOIN items i ON i.owner_id = p.id WHERE i.id = ANY(p_item_ids))
     ORDER BY point.id FOR SHARE;
     PERFORM c.id FROM categories c
-    WHERE c.id IN (SELECT i.category_id FROM items i WHERE i.id = ANY(selected.item_ids))
+    WHERE c.id IN (SELECT i.category_id FROM items i WHERE i.id = ANY(p_item_ids))
     ORDER BY c.id FOR SHARE;
     SELECT count(*) INTO available_edges
-    FROM generate_subscripts(selected.item_ids, 1) AS edge(pos)
-    CROSS JOIN LATERAL krug_live_exchange_edges(p_tolerance, selected.item_ids[edge.pos]) e
+    FROM generate_subscripts(p_item_ids, 1) AS edge(pos)
+    CROSS JOIN LATERAL krug_live_exchange_edges(p_tolerance, p_item_ids[edge.pos]) e
+    JOIN wishes w ON w.id = e.wish_id AND w.category_id IS NOT NULL
     JOIN participants p ON p.id = e.desired_owner_id
     JOIN pickup_points point ON point.id = p.default_pickup_point_id AND point.status = 'ACTIVE'
-    WHERE e.wish_id = selected.wish_ids[edge.pos]
-      AND e.offered_item_id = selected.item_ids[edge.pos]
-      AND e.desired_item_id = selected.item_ids[CASE WHEN edge.pos = cycle_size THEN 1 ELSE edge.pos + 1 END];
+    WHERE e.wish_id = p_wish_ids[edge.pos]
+      AND e.offered_item_id = p_item_ids[edge.pos]
+      AND e.desired_item_id = p_item_ids[CASE WHEN edge.pos = cycle_size THEN 1 ELSE edge.pos + 1 END];
     IF available_edges <> cycle_size THEN
         RAISE EXCEPTION USING ERRCODE = '40001', MESSAGE = 'Условия обмена изменились, повторите подбор';
+    END IF;
+
+    -- Проверяем тот же физический круг независимо от поворота и wish_id
+    -- старых звеньев. В повторной попытке должно участвовать новое желание.
+    SELECT max(matching.rejected_at) INTO last_rejection_at
+    FROM (
+        SELECT h.rejected_at
+        FROM krug_cycle_rejections(p_item_ids[1]) h
+        JOIN v_chain_links old_edge ON old_edge.chain_id = h.chain_id
+        WHERE h.src = p_item_ids[cycle_size]
+        GROUP BY h.chain_id,h.rejected_at
+        HAVING count(*) = cycle_size AND count(*) FILTER (
+            WHERE old_edge.desired_item_id = p_item_ids[1 + array_position(p_item_ids,old_edge.offered_item_id) % cycle_size]
+        ) = count(*)
+    ) matching;
+    IF last_rejection_at IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM wishes w WHERE w.id = ANY(p_wish_ids) AND w.created_at > last_rejection_at
+    ) THEN
+        RAISE EXCEPTION USING ERRCODE = '40001', MESSAGE = 'Этот круг уже был отклонён, повторите подбор';
     END IF;
 
     INSERT INTO exchange_chains (value_tolerance, confirmation_deadline)
@@ -461,22 +511,22 @@ BEGIN
 
     -- Звенья из других частей цикла могли ещё не быть материализованы.
     INSERT INTO possible_links (wish_id, desired_item_id)
-    SELECT selected.wish_ids[edge.pos],
-           selected.item_ids[CASE WHEN edge.pos = cycle_size THEN 1 ELSE edge.pos + 1 END]
-    FROM generate_subscripts(selected.item_ids, 1) AS edge(pos)
+    SELECT p_wish_ids[edge.pos],
+           p_item_ids[CASE WHEN edge.pos = cycle_size THEN 1 ELSE edge.pos + 1 END]
+    FROM generate_subscripts(p_item_ids, 1) AS edge(pos)
     ORDER BY 1, 2
     ON CONFLICT (wish_id, desired_item_id) DO NOTHING;
 
     INSERT INTO chain_links (chain_id, possible_link_id, offered_value, desired_value)
     SELECT created_chain, pl.id, offered.exchange_value, desired.exchange_value
-    FROM generate_subscripts(selected.item_ids, 1) AS edge(pos)
-    JOIN items offered ON offered.id = selected.item_ids[edge.pos]
-    JOIN items desired ON desired.id = selected.item_ids[CASE WHEN edge.pos = cycle_size THEN 1 ELSE edge.pos + 1 END]
-    JOIN possible_links pl ON pl.wish_id = selected.wish_ids[edge.pos] AND pl.desired_item_id = desired.id;
+    FROM generate_subscripts(p_item_ids, 1) AS edge(pos)
+    JOIN items offered ON offered.id = p_item_ids[edge.pos]
+    JOIN items desired ON desired.id = p_item_ids[CASE WHEN edge.pos = cycle_size THEN 1 ELSE edge.pos + 1 END]
+    JOIN possible_links pl ON pl.wish_id = p_wish_ids[edge.pos] AND pl.desired_item_id = desired.id;
 
     INSERT INTO chain_participants (chain_id, participant_id, hold_status)
     SELECT created_chain, i.owner_id, 'NOT_REQUIRED'
-    FROM items i WHERE i.id = ANY(selected.item_ids);
+    FROM items i WHERE i.id = ANY(p_item_ids);
 
     INSERT INTO item_reservations (item_id, chain_id, possible_link_id)
     SELECT e.desired_item_id, created_chain, e.possible_link_id
@@ -491,8 +541,31 @@ BEGIN
 
     INSERT INTO audit_log (action_code, entity_type, entity_id, result, details)
     VALUES ('EXCHANGE_PROPOSED', 'exchange_chains', created_chain, 'SUCCESS',
-            jsonb_build_object('start_item_id', p_item_id, 'receiving_wish_id', selected.receiving_wish_id));
+            jsonb_build_object('start_item_id', p_item_ids[1], 'receiving_wish_id', p_wish_ids[cycle_size]));
     RETURN created_chain;
+END;
+$$;
+
+-- Ручной путь выбирает первый готовый круг и публикует его тем же способом.
+CREATE OR REPLACE FUNCTION propose_exchange(
+    p_item_id bigint, p_tolerance numeric, p_max_items integer DEFAULT 6,
+    p_confirmation_window interval DEFAULT interval '24 hours'
+) RETURNS bigint LANGUAGE plpgsql AS $$
+DECLARE
+    selected record;
+BEGIN
+    PERFORM krug_check_search_limits(p_tolerance, p_max_items);
+    IF p_confirmation_window IS NULL OR p_confirmation_window <= interval '0 second'
+       OR p_confirmation_window > interval '30 days' THEN
+        RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'Срок согласования должен быть больше нуля и не больше 30 дней';
+    END IF;
+
+    PERFORM pg_advisory_xact_lock(758732, 1);
+    PERFORM refresh_exchange_candidates(p_item_id, p_tolerance);
+    SELECT cycle.* INTO selected
+    FROM krug_search_cycles_impl(p_item_id,p_tolerance,p_max_items,1,true,true) cycle;
+    IF NOT FOUND THEN RETURN NULL; END IF;
+    RETURN krug_publish_cycle(selected.item_ids,selected.wish_ids,p_tolerance,p_max_items,p_confirmation_window);
 END;
 $$;
 

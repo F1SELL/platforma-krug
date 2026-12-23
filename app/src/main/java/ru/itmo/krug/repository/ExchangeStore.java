@@ -4,10 +4,14 @@ import java.math.BigDecimal;
 import java.sql.Array;
 import java.sql.SQLException;
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Collectors;
 import org.springframework.stereotype.Repository;
+import ru.itmo.krug.domain.ExchangeBatchOptimizer;
 
 @Repository
 public class ExchangeStore {
@@ -40,6 +44,41 @@ public class ExchangeStore {
     public Long propose(long itemId, BigDecimal tolerance, int maxItems, int confirmationHours) {
         return jdbc.queryForObject("SELECT @krug@.propose_exchange(?, ?, ?, make_interval(hours => ?))",
                 Long.class, itemId, tolerance, maxItems, confirmationHours);
+    }
+
+    public List<ExchangeBatchOptimizer.Cycle> readyCycles(long itemId, BigDecimal tolerance, int maxItems) {
+        return jdbc.query("""
+                SELECT c.ordinality, offered.id AS item_id, offered.owner_id, w.id AS wish_id, w.created_at,
+                       w.desired_condition IS NOT DISTINCT FROM desired.condition AS condition_matches
+                FROM @krug@.items seed
+                CROSS JOIN LATERAL @krug@.krug_search_cycles_impl(seed.id, ?, ?, ?, true, true) WITH ORDINALITY c
+                CROSS JOIN LATERAL generate_subscripts(c.wish_ids, 1) AS edge(pos)
+                JOIN @krug@.items offered ON offered.id=c.item_ids[edge.pos]
+                JOIN @krug@.items desired ON desired.id=c.item_ids[1 + edge.pos % cardinality(c.item_ids)]
+                JOIN @krug@.wishes w ON w.id=c.wish_ids[edge.pos]
+                WHERE seed.id=?
+                ORDER BY c.ordinality, edge.pos
+                """, r -> {
+            Map<Long, List<ExchangeBatchOptimizer.Link>> links = new LinkedHashMap<>();
+            while (r.next()) {
+                links.computeIfAbsent(r.getLong("ordinality"), id -> new ArrayList<>())
+                        .add(new ExchangeBatchOptimizer.Link(r.getLong("item_id"), r.getInt("owner_id"),
+                                r.getLong("wish_id"), r.getObject("created_at", OffsetDateTime.class).toInstant(),
+                                r.getBoolean("condition_matches")));
+            }
+            return links.values().stream().map(ExchangeBatchOptimizer.Cycle::new).toList();
+        }, tolerance, maxItems, ExchangeBatchOptimizer.CYCLES_PER_START, itemId);
+    }
+
+    public Long publishCycle(ExchangeBatchOptimizer.Cycle cycle, BigDecimal tolerance, int maxItems,
+                             int confirmationHours) {
+        return jdbc.queryForObject("SELECT @krug@.krug_publish_cycle(?::bigint[], ?::bigint[], ?, ?, make_interval(hours => ?))",
+                Long.class, arrayLiteral(cycle.itemIds()), arrayLiteral(cycle.wishIds()),
+                tolerance, maxItems, confirmationHours);
+    }
+
+    private static String arrayLiteral(List<Long> values) {
+        return values.stream().map(String::valueOf).collect(Collectors.joining(",", "{", "}"));
     }
 
     public Decision decide(long chainId, int participantId, boolean accepted) {
