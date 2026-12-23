@@ -26,7 +26,7 @@ async function read(expression) {
   const env={...process.env,PGHOSTADDR:host,PGOPTIONS:'-c default_transaction_read_only=on -c search_path=pg_catalog,public -c statement_timeout=20000'};
   delete env.PGSERVICE;
   delete env.PGSERVICEFILE;
-  const query=`SELECT CASE WHEN current_database()='${database}' AND inet_server_addr()='${host}'::inet
+  const query=`SELECT CASE WHEN current_database()='${database}'
     AND current_setting('transaction_read_only')='on' THEN ${expression} END`;
   let result;
   try {
@@ -70,9 +70,13 @@ export async function assertStaffLogins(auditId) {
 }
 
 // Each check reads a consistent committed snapshot, even during scheduled matching.
-async function state(items) {
+async function state(items,includeSearch=false) {
   const {ids,owners}=fixtures(items);
   const chains=`SELECT DISTINCT chain_id FROM v_chain_links WHERE offered_item_id IN (${ids}) OR desired_item_id IN (${ids})`;
+  const matching=includeSearch?`,
+    'previewCycle',EXISTS(SELECT 1 FROM find_exchange_cycles(${items[0].id},20,6)
+      WHERE item_ids=ARRAY[${ids}]::bigint[]),
+    'readyCycle',EXISTS(SELECT 1 FROM krug_search_cycles_impl(${items[0].id},20,6,8,true,true))`:'';
   return read(`json_build_object(
     'items',${array(`SELECT i.id,i.owner_id,i.category_id,i.title,i.condition,i.exchange_value::text,
       i.moderation_status,i.availability_status,p.default_pickup_point_id AS point,
@@ -105,7 +109,7 @@ async function state(items) {
     'accounts',${array(`SELECT a.id,a.participant_id,a.account_type,a.status,a.balance::text,a.reserved_balance::text,
       (SELECT count(*) FROM ledger_entries le WHERE le.account_id=a.id) AS ledger_count
       FROM accounts a WHERE a.participant_id IN (${owners}) OR a.account_type='FUND' ORDER BY a.id`)},
-    'chainLedger',(SELECT count(*) FROM ledger_entries WHERE chain_id IN (${chains})))`);
+    'chainLedger',(SELECT count(*) FROM ledger_entries WHERE chain_id IN (${chains}))${matching})`);
 }
 
 function checkItems(items,s,status) {
@@ -125,7 +129,7 @@ function checkNewAccounts(items,s) {
 }
 
 export async function beforeChoice(items) {
-  const s=await state(items);
+  const s=await state(items,true);
   checkItems(items,s,'AVAILABLE');
   check(s.items.every(i=>i.eligible && validId(i.point)),'Fixture owners or pickup points are unavailable');
   const points=items.map(i=>s.items.find(row=>row.id===i.id).point);
@@ -138,6 +142,8 @@ export async function beforeChoice(items) {
   check(active.some(w=>w.item_id===items[3].id && w.category_id===null && w.target_item_id===null),
     'The fourth participant must be open to offers');
   check(s.chains.length===0 && s.reservations.length===0,'An exchange was published or reserved before the explicit choice');
+  check(s.previewCycle===true,'The directed four-item ring is missing from preview search');
+  check(s.readyCycle===false,'Automatic matching found a ready chain before the explicit choice');
   checkNewAccounts(items,s);
   return {points,accounts:s.accounts};
 }

@@ -147,7 +147,7 @@ export async function prepare({newPage,signIn,login,pages,go,postUI,openItem}) {
 }
 
 export async function observeOpenChoice(items) {
-  // Keep the preview open across the short matching interval configured for this test.
+  // The SQL checks prove eligibility independently of when the scheduler happens to run.
   await beforeChoice(items);
   await delay(4000);
   return beforeChoice(items);

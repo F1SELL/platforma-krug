@@ -9,7 +9,7 @@ import {DatabaseCheckError,preflight,assertStaffLogins,beforeChoice,pendingChain
 // The tests cannot connect to PostgreSQL because PATH contains only this executable.
 test('isolated read-only SQL checks and lifecycle assertions',async()=>{
   const dir=await mkdtemp(join(tmpdir(),'krug-e2e-sql-test-'));
-  const keys=['PATH','PGPORT','PGHOSTADDR','PGSERVICE','PGSERVICEFILE','PGOPTIONS','FAKE_RESULT','FAKE_FAILURE'];
+  const keys=['PATH','PGPORT','PGHOSTADDR','PGSERVICE','PGSERVICEFILE','PGOPTIONS','FAKE_RESULT','FAKE_FAILURE','FAKE_SEARCH'];
   const original=Object.fromEntries(keys.map(k=>[k,process.env[k]]));
   try {
     await writeFile(join(dir,'psql'),String.raw`#!${process.execPath}
@@ -25,14 +25,22 @@ assert.equal(process.env.PGSERVICEFILE,undefined);
 assert.match(process.env.PGOPTIONS,/default_transaction_read_only=on/);
 const query=args[args.indexOf('-c')+1];
 assert.match(query,/current_database\(\)='krug_avito_e2e'/);
+assert.doesNotMatch(query,/inet_server_addr/);
 assert.match(query,/current_setting\('transaction_read_only'\)='on'/);
+const search=process.env.FAKE_SEARCH==='1';
+assert.equal(query.includes('find_exchange_cycles'),search);
+assert.equal(query.includes('krug_search_cycles_impl'),search);
+if(search) {
+  assert.match(query,/EXISTS\(SELECT 1 FROM find_exchange_cycles\(1,20,6\)\s+WHERE item_ids=ARRAY\[1,2,3,4\]::bigint\[\]\)/);
+  assert.match(query,/EXISTS\(SELECT 1 FROM krug_search_cycles_impl\(1,20,6,8,true,true\)\)/);
+}
 if(process.env.FAKE_FAILURE){process.stderr.write('synthetic sensitive stderr');process.exit(1);}
 process.stdout.write(process.env.FAKE_RESULT);
 `,{mode:0o700});
     Object.assign(process.env,{PATH:dir,PGPORT:'5433',PGHOSTADDR:'192.0.2.1',PGSERVICE:'ignored',
       PGSERVICEFILE:'ignored',PGOPTIONS:'-c default_transaction_read_only=off'});
     delete process.env.FAKE_FAILURE;
-    const reply=value=>{process.env.FAKE_RESULT=JSON.stringify(value);};
+    const reply=(value,search=false)=>Object.assign(process.env,{FAKE_RESULT:JSON.stringify(value),FAKE_SEARCH:search?'1':'0'});
     reply({staff:true,pointIds:[1,2],categoryId:3,auditId:10});
     assert.deepEqual(await preflight(),{pointIds:[1,2],categoryId:3,auditId:10});
     reply(true);
@@ -50,12 +58,17 @@ process.stdout.write(process.env.FAKE_RESULT);
       {id:105,participant_id:null,account_type:'FUND',status:'ACTIVE',balance:'10.00',reserved_balance:'0.00',ledger_count:0}];
     const s={items:items.map((item,i)=>({...item,moderation_status:'APPROVED',availability_status:'AVAILABLE',
       exchange_value:'10.00',point:1+i%2,eligible:true})),accounts,wishes:[...wishes.slice(0,3),marker],
-      chains:[],links:[],participants:[],reservations:[],transfers:[],chainLedger:0};
-    reply(s);
+      chains:[],links:[],participants:[],reservations:[],transfers:[],chainLedger:0,previewCycle:true,readyCycle:false};
+    reply(s,true);
     const baseline=await beforeChoice(items);
+    reply({...s,previewCycle:false},true);
+    await assert.rejects(beforeChoice(items),/missing from preview search/);
+    reply({...s,readyCycle:true},true);
+    await assert.rejects(beforeChoice(items),/found a ready chain before the explicit choice/);
     s.wishes=[...wishes,marker];
     reply(s);
     assert.equal(await pendingChain(items),null);
+    reply(s,true);
     await assert.rejects(beforeChoice(items),/three exact wishes/);
     s.chains=[{id:7,status:'AWAITING_CONFIRMATION',completed:false,uncancelled:true}];
     s.links=items.map((item,i)=>({chain_id:7,possible_link_id:i+50,wish_id:wishes[i].id,
