@@ -360,6 +360,10 @@ function CreatePublication({env,openItem,publication,update,after}) {
 }
 
 const wishBody=wish=>({categoryId:Number(wish.categoryId),targetItemId:wish.target?.id??null,desiredCondition:wish.desiredCondition||null});
+function replacementWishBody(wish,previous) {
+  return {...wishBody(wish),minValue:previous.min_value,maxValue:previous.max_value,
+    city:previous.city,acceptsPoints:previous.accepts_points};
+}
 function wishFromRow(row) {
   return {categoryId:row.category_id,desiredCondition:row.desired_condition,target:row.target_item_id ? {
     id:row.target_item_id,title:row.target_title,photo_id:row.target_photo_id,category_id:row.category_id,visible:row.target_visible
@@ -420,7 +424,7 @@ function initialWishDraft(initial,fixedTarget) {
   return {type:initial?.target||fixedTarget?'item':'category',category:initial?.categoryId??'',
     target:fixedTarget??initial?.target??null,condition:initial?.desiredCondition??''};
 }
-function WishEditor({initial,env,onSave,onCancel,openItem,fixedTarget,draft,changeDraft,replacing=false,existingWishes=[]}) {
+function WishEditor({initial,env,onSave,onCancel,openItem,fixedTarget,draft,changeDraft,replacing=false,preservingFilters=false,existingWishes=[]}) {
   const [local,setLocal]=useState(()=>initialWishDraft(initial,fixedTarget));
   const current=draft??local;
   const {type,category,target,condition}=current;
@@ -452,7 +456,8 @@ function WishEditor({initial,env,onSave,onCancel,openItem,fixedTarget,draft,chan
       </div>}{!fixedTarget&&(!target||target.visible===false)&&<TargetPicker env={env} selected={target} selectTarget={target=>change('target',target)} openItem={openItem}/>}</>}
     <label>Желаемое состояние<ConditionSelect value={condition} onChange={e=>change('condition',e.target.value)}/></label>
     <p className="muted">Вещи в другом состоянии также могут подойти для обмена.</p>
-    {replacing?<p className="muted">При сохранении желание получит новую дату, даже если его параметры остались прежними.</p>:
+    {replacing?<p className="muted">При сохранении желание получит новую дату, даже если его параметры остались прежними.
+      {preservingFilters&&' Ранее заданные дополнительные условия сохранятся.'}</p>:
       sameWish?<p className="muted">Такое желание уже есть. Чтобы повторить интерес после отказа или истечения срока, нажмите «Отмена», затем «Заменить» у этого желания и сохраните его.</p>:
       fixedTarget&&<p className="muted">Если желание уже есть, повторить интерес после отказа или истечения срока можно в карточке своей вещи через «Заменить» и сохранение желания.</p>}
     {error&&<p className="alert" role="alert">{error}</p>}
@@ -637,9 +642,10 @@ function WishManager({id,env,wishes,openToOffers,reserved,publiclyAvailable,stal
       edit={!reserved&&!busy&&!editing ? i=>setEditing(active[i]) : null} remove={!reserved&&!busy&&!editing ? i=>remove(active[i]) : null}/>
     {!reserved&&!editing&&active.some(w=>w.target_item_id)&&<p className="muted">После отказа или истечения срока можно повторно выразить интерес. Нажмите «Заменить» и сохраните желание.</p>}
     {!reserved&&(editing ? <WishEditor key={editing.id??'new'} initial={editing.id?wishFromRow(editing):null} env={env} openItem={openItem}
-      replacing={Boolean(editing.id)} existingWishes={active} onCancel={()=>setEditing(null)} onSave={async wish=>{
+      replacing={Boolean(editing.id)} preservingFilters={editing.min_value!=null||editing.max_value!=null||editing.city!=null||editing.accepts_points===true}
+      existingWishes={active} onCancel={()=>setEditing(null)} onSave={async wish=>{
         const path=`/api/items/${id}/wishes`;
-        if(editing.id) await request(`${path}/${editing.id}`,'PUT',wishBody(wish));
+        if(editing.id) await request(`${path}/${editing.id}`,'PUT',replacementWishBody(wish,editing));
         else await post(path,wishBody(wish));
         setEditing(null);env.changed(editing.id?'Желание заменено':'Желание сохранено');
       }}/> : active.length<5&&<button className="secondary" type="button" disabled={busy} onClick={()=>setEditing({})}>Добавить желание</button>)}
