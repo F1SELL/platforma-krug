@@ -86,7 +86,7 @@ async function saveWish(source,target,exact) {
     assert.equal(await dialog.getByLabel('Номер конкретной вещи').count(),0);
   }
   await postUI(page,'/api/items/'+source.id+'/wishes',dialog.getByRole('button',{name:'Сохранить желание'}),201);
-  await dialog.getByRole('status').filter({hasText:'Желание добавлено'}).waitFor();
+  await dialog.getByRole('status').filter({hasText:'Желание сохранено'}).waitFor();
 }
 async function chooseFromPreview(source,target) {
   const page=await login(source.owner_id);
@@ -97,12 +97,12 @@ async function chooseFromPreview(source,target) {
   const before=await (await page.request.get(base+itemPath)).json();
   assert.equal(before.item.reserved,false);
   assert(!before.wishes.some(w=>w.status==='ACTIVE'));
-  const result=await postUI(page,itemPath+'/wishes',dialog.getByRole('button',{name:'Добавить выбранное желание',exact:true}),201);
-  await dialog.getByRole('status').filter({hasText:'Желание добавлено'}).waitFor();
+  const result=await postUI(page,itemPath+'/wishes/selection',dialog.getByRole('button',{name:'Добавить выбранное желание',exact:true}),201);
+  await dialog.getByRole('status').filter({hasText:'Желание сохранено'}).waitFor();
   const after=await (await page.request.get(base+itemPath)).json();
   const active=after.wishes.filter(w=>w.status==='ACTIVE');
   assert.equal(active.length,1);
-  assert.equal(active[0].id,result.id);
+  assert.deepEqual(result.ids,[active[0].id]);
   assert.equal(active[0].target_item_id,target.id);
   assert.equal(after.item.reserved,false);
 }

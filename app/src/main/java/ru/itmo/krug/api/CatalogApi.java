@@ -45,6 +45,8 @@ class CatalogApi {
                 @PositiveOrZero @Digits(integer=10,fraction=2) BigDecimal maxValue,
                 @Size(max=120) String city,boolean acceptsPoints) {}
     record Interest(@Min(1) int categoryId,@Positive Long targetItemId,Condition desiredCondition) {}
+    record Choice(@Positive int categoryId,@Positive long targetItemId) {}
+    record WishSelection(@NotEmpty @Size(max=5) List<@NotNull @Valid Choice> wishes) {}
     record Publication(@Min(1) int categoryId,@NotBlank @Size(max=200) String title,@NotBlank @Size(max=4000) String description,
                        @NotNull Condition condition,@NotNull @PositiveOrZero @Digits(integer=10,fraction=2) BigDecimal declaredValue,
                        @Size(max=5) List<@NotNull @Valid Interest> wishes,Boolean openToOffers) {}
@@ -134,8 +136,20 @@ class CatalogApi {
                 b.minValue(),b.maxValue(),b.city(),b.acceptsPoints()));
     }
 
+    @PostMapping("/items/{id}/wishes/selection")
+    @ResponseStatus(HttpStatus.CREATED)
+    @Operation(summary="Сохранить выбор встречных вещей",
+               description="От одной до пяти конкретных целей в одной транзакции. При ошибке любой цели откатывается весь "
+                       + "запрос. Повторный выбор возвращает прежние ID. Подбор получает изменения после фиксации.")
+    Map<String,List<Long>> selectWishes(Authentication a,@PathVariable long id,@Valid @RequestBody WishSelection b) {
+        var choices=b.wishes().stream().map(w -> new CatalogService.Interest(w.categoryId(),w.targetItemId(),null)).toList();
+        return Map.of("ids",catalog.selectWishes(participant.get(a),id,choices));
+    }
+
     @PutMapping("/items/{id}/wishes/{wishId}")
-    @Operation(summary="Заменить активное явное желание",description="Создаёт желание с новым ID, прежнее переводится в CANCELLED в той же транзакции.")
+    @Operation(summary="Заменить активное явное желание",
+               description="Даже при тех же условиях создаёт желание с новым ID и временем, а прежнее переводит в CANCELLED "
+                       + "в той же транзакции. Позволяет снова участвовать в подборе прежнего круга после отказа или просрочки.")
     Map<String,Long> replaceWish(Authentication a,@PathVariable long id,@PathVariable long wishId,@Valid @RequestBody Wish b) {
         return Map.of("id",catalog.replaceWish(participant.get(a),id,wishId,b.categoryId(),b.targetItemId(),b.desiredCondition(),
                 b.minValue(),b.maxValue(),b.city(),b.acceptsPoints()));

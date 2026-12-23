@@ -420,10 +420,12 @@ function initialWishDraft(initial,fixedTarget) {
   return {type:initial?.target||fixedTarget?'item':'category',category:initial?.categoryId??'',
     target:fixedTarget??initial?.target??null,condition:initial?.desiredCondition??''};
 }
-function WishEditor({initial,env,onSave,onCancel,openItem,fixedTarget,draft,changeDraft}) {
+function WishEditor({initial,env,onSave,onCancel,openItem,fixedTarget,draft,changeDraft,replacing=false,existingWishes=[]}) {
   const [local,setLocal]=useState(()=>initialWishDraft(initial,fixedTarget));
   const current=draft??local;
   const {type,category,target,condition}=current;
+  const sameWish=type==='item'&&target&&existingWishes.some(w=>w.target_item_id===target.id&&w.category_id===target.category_id&&
+    (w.desired_condition??'')===condition&&w.min_value==null&&w.max_value==null&&w.city==null&&!w.accepts_points);
   function change(name,value) {
     const next={...current,[name]:value};
     if(changeDraft) changeDraft(next);
@@ -450,6 +452,9 @@ function WishEditor({initial,env,onSave,onCancel,openItem,fixedTarget,draft,chan
       </div>}{!fixedTarget&&(!target||target.visible===false)&&<TargetPicker env={env} selected={target} selectTarget={target=>change('target',target)} openItem={openItem}/>}</>}
     <label>Желаемое состояние<ConditionSelect value={condition} onChange={e=>change('condition',e.target.value)}/></label>
     <p className="muted">Вещи в другом состоянии также могут подойти для обмена.</p>
+    {replacing?<p className="muted">При сохранении желание получит новую дату, даже если его параметры остались прежними.</p>:
+      sameWish?<p className="muted">Такое желание уже есть. Чтобы повторить интерес после отказа или истечения срока, нажмите «Отмена», затем «Заменить» у этого желания и сохраните его.</p>:
+      fixedTarget&&<p className="muted">Если желание уже есть, повторить интерес после отказа или истечения срока можно в карточке своей вещи через «Заменить» и сохранение желания.</p>}
     {error&&<p className="alert" role="alert">{error}</p>}
     <div className="row"><button type="button" disabled={busy||(type==='item'?(!target||target.visible===false):!category)} onClick={save}>
       {busy?'Сохранение…':'Сохранить желание'}</button>
@@ -615,16 +620,11 @@ function WishManager({id,env,wishes,openToOffers,reserved,publiclyAvailable,stal
   }
   async function saveChoices(targets) {
     setBusy(true);setError('');
-    let saved=0;
     try {
-      for(const target of targets) {
-        await post(`/api/items/${id}/wishes`,wishBody({categoryId:target.category_id,target}));
-        saved++;
-      }
-      env.changed(saved===1?'Желание добавлено':`Добавлено желаний: ${saved}`);
-    } catch(e) {
-      if(saved===0) throw e;
-      env.changed(`Сохранено ${saved} из ${targets.length} желаний. ${e.message} Остальные можно добавить через каталог, когда вещь доступна для обмена.`);
+      await post(`/api/items/${id}/wishes/selection`,{
+        wishes:targets.map(target=>({categoryId:target.category_id,targetItemId:target.id}))
+      });
+      env.changed(targets.length===1?'Желание сохранено':`Сохранено желаний: ${targets.length}`);
     } finally {setBusy(false);}
   }
   return <>
@@ -635,12 +635,13 @@ function WishManager({id,env,wishes,openToOffers,reserved,publiclyAvailable,stal
     {reserved&&<p className="muted">Желания можно изменить после освобождения вещи из обмена.</p>}
     <WishRows env={env} wishes={active.map(w=>({...wishFromRow(w),id:w.id}))} openItem={openItem}
       edit={!reserved&&!busy&&!editing ? i=>setEditing(active[i]) : null} remove={!reserved&&!busy&&!editing ? i=>remove(active[i]) : null}/>
+    {!reserved&&!editing&&active.some(w=>w.target_item_id)&&<p className="muted">После отказа или истечения срока можно повторно выразить интерес. Нажмите «Заменить» и сохраните желание.</p>}
     {!reserved&&(editing ? <WishEditor key={editing.id??'new'} initial={editing.id?wishFromRow(editing):null} env={env} openItem={openItem}
-      onCancel={()=>setEditing(null)} onSave={async wish=>{
+      replacing={Boolean(editing.id)} existingWishes={active} onCancel={()=>setEditing(null)} onSave={async wish=>{
         const path=`/api/items/${id}/wishes`;
         if(editing.id) await request(`${path}/${editing.id}`,'PUT',wishBody(wish));
         else await post(path,wishBody(wish));
-        setEditing(null);env.changed(editing.id?'Желание заменено':'Желание добавлено');
+        setEditing(null);env.changed(editing.id?'Желание заменено':'Желание сохранено');
       }}/> : active.length<5&&<button className="secondary" type="button" disabled={busy} onClick={()=>setEditing({})}>Добавить желание</button>)}
     <label className="check offer-setting"><input type="checkbox" checked={Boolean(openToOffers)} disabled={reserved||busy||Boolean(editing)}
       onChange={e=>changeOpen(e.target.checked)}/>Рассматривать другие предложения, если нет явных желаний</label>
@@ -679,7 +680,7 @@ function TargetWish({item,env,openItem}) {
           <button type="button" className="secondary" onClick={createForTarget}>Добавить вещь</button></div>}
         <Pager page={page} onChange={n=>{setMine('');setPage(n);}} hasNext={offset+limit<total}/>
         {selected&&<WishEditor key={mine} env={env} fixedTarget={item} openItem={openItem} onSave={async wish=>{
-          await post(`/api/items/${mine}/wishes`,wishBody(wish));setMine('');env.changed('Желание добавлено');
+          await post(`/api/items/${mine}/wishes`,wishBody(wish));setMine('');env.changed('Желание сохранено');
         }}/>}
       </>;
     }}</Result>

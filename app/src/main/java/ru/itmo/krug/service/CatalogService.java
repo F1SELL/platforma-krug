@@ -260,7 +260,27 @@ public class CatalogService {
 
     @Transactional
     public long wish(Actor actor,long itemId,int category,Long desired,Condition condition,BigDecimal min,BigDecimal max,String city,boolean points) {
-        Map<String,Object> item=lockOwnedItem(actor,itemId);
+        Map<String,Object> item=lockOwnedItem(actor,itemId,true);
+        return saveWish(actor,item,itemId,category,desired,condition,min,max,city,points);
+    }
+
+    @Transactional
+    public List<Long> selectWishes(Actor actor,long itemId,List<Interest> wishes) {
+        if (wishes==null || wishes.isEmpty() || wishes.size()>5)
+            throw new IllegalArgumentException("Выберите от одной до пяти вещей");
+        for (Interest wish:wishes) {
+            if (wish==null || wish.categoryId()<=0 || wish.targetItemId()==null || wish.targetItemId()<=0 || wish.desiredCondition()!=null)
+                throw new IllegalArgumentException("Выбор должен содержать конкретную вещь и её категорию");
+        }
+        Map<String,Object> item=lockOwnedItem(actor,itemId,true);
+        List<Long> ids=new ArrayList<>(wishes.size());
+        for (Interest wish:wishes) {
+            ids.add(saveWish(actor,item,itemId,wish.categoryId(),wish.targetItemId(),null,null,null,null,false));
+        }
+        return ids;
+    }
+
+    private long saveWish(Actor actor,Map<String,Object> item,long itemId,int category,Long desired,Condition condition,BigDecimal min,BigDecimal max,String city,boolean points) {
         // The item lock serializes additions, including two requests for the same exact wish.
         if (desired!=null) {
             var existing=store.row("""
@@ -352,14 +372,18 @@ public class CatalogService {
     }
 
     Map<String,Object> lockOwned(Actor actor,long id) {
-        Map<String,Object> item=lockOwnedItem(actor,id);
+        Map<String,Object> item=lockOwnedItem(actor,id,false);
         requireUnreserved(id);
         return item;
     }
 
-    private Map<String,Object> lockOwnedItem(Actor actor,long id) {
+    private Map<String,Object> lockOwnedItem(Actor actor,long id,boolean allowingKeyShare) {
         actor.require("PARTICIPANT");
-        Map<String,Object> item=lockItem(id);
+        // Wish creation locks the source against writers and publication, but permits the foreign key
+        // check from another participant adding a wish for this same item.
+        Map<String,Object> item=allowingKeyShare
+                ? store.row("SELECT * FROM @krug@.items WHERE id=? FOR NO KEY UPDATE",id).orElseThrow(ExchangeService::missing)
+                : lockItem(id);
         if (owner(item)!=actor.id()) throw forbidden();
         if ("ARCHIVED".equals(item.get("availability_status"))) throw conflict("Вещь в архиве");
         return item;

@@ -490,6 +490,18 @@ def wish_filters():
     browser.post(path,{'categoryId':target['category_id'],'minValue':20,'maxValue':10},400)
     browser.post(refresh,{'tolerance':-1},400)
     browser.request('GET',f"/api/exchanges/cycles/{source['id']}?tolerance=-1",expected=400)
+    selection=path+'/selection'
+    choices=[{'categoryId':row['category_id'],'targetItemId':row['id']} for row in items[1:3]]
+    browser.post(selection,{'wishes':[]},400)
+    browser.post(selection,{'wishes':choices*3},400)
+    browser.post(selection,{'wishes':[choices[0],dict(choices[1],categoryId=source['category_id'])]},400)
+    assert not any(w['status']=='ACTIVE' for w in browser.request('GET',f"/api/items/{source['id']}")['wishes'])
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+        results=list(pool.map(lambda session:session.post(selection,{'wishes':choices},201)['ids'],[browser,owner(source)]))
+    assert results[0]==results[1] and len(set(results[0]))==2
+    active=[w for w in browser.request('GET',f"/api/items/{source['id']}")['wishes'] if w['status']=='ACTIVE']
+    assert len(active)==2 and {w['id'] for w in active}==set(results[0])
+    for wid in results[0]: browser.request('DELETE',path+'/'+str(wid),expected=204)
     wrong_condition='NEW' if target['condition']!='NEW' else 'USED'
     soft={'categoryId':target['category_id'],'targetItemId':target['id'],'desiredCondition':wrong_condition}
     wid=browser.post(path,soft,201)['id']
@@ -506,6 +518,9 @@ def wish_filters():
     ids=[browser.post(path,{'categoryId':target['category_id']},201)['id'] for _ in range(5)]
     browser.post(path,{'categoryId':target['category_id']},409)
     browser.request('DELETE',path+'/'+str(ids.pop()),expected=204)
+    browser.post(selection,{'wishes':choices},409)
+    assert {w['id'] for w in browser.request('GET',f"/api/items/{source['id']}")['wishes']
+            if w['status']=='ACTIVE'}==set(ids)
     chosen=browser.post(path,soft,201)['id']
     ids.append(chosen)
     assert browser.post(path,soft,201)['id']==chosen
