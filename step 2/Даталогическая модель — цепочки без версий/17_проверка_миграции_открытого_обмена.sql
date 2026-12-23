@@ -1,4 +1,6 @@
--- Только на отдельной копии принятой схемы с данными до миграции.
+-- Только на отдельной копии принятой схемы до или после добавления маркеров.
+-- Для проверки совместимости истории включить в копию цепочки с маркерами,
+-- в том числе опубликованные, отменённые и черновые, если они уже существуют.
 -- psql -X -v krug_schema=krug_migration_test_01 -f 17_проверка_миграции_открытого_обмена.sql
 -- Проверка намеренно применяет миграцию дважды; тестовую копию затем удалить.
 \set ON_ERROR_STOP on
@@ -19,17 +21,10 @@ SELECT current_schema()=:'krug_schema' AS correct_schema \gset
 DO $$ BEGIN RAISE EXCEPTION 'Incorrect test schema'; END $$;
 \endif
 
--- Сценарий изменяет одну запись статуса на тестовой копии. Запускать его
--- повторно на уже изменённой копии нельзя: первая миграция снимает NOT NULL.
+-- Сценарий изменяет статус маркера на одноразовой тестовой копии.
+-- Покрывает как исходную схему, так и схему с историей открытого обмена.
 DO $$
 BEGIN
-    IF NOT EXISTS (
-        SELECT 1 FROM pg_catalog.pg_attribute
-        WHERE attrelid = 'wishes'::regclass AND attname = 'category_id'
-          AND NOT attisdropped AND attnotnull
-    ) THEN
-        RAISE EXCEPTION 'This test requires a fresh copy of the pre-migration schema';
-    END IF;
     IF NOT EXISTS (SELECT 1 FROM items WHERE availability_status='AVAILABLE' AND moderation_status='APPROVED') THEN
         RAISE EXCEPTION 'The test fixture must include an available approved item';
     END IF;
@@ -50,6 +45,18 @@ CREATE TEMP TABLE migration_accounts_before AS TABLE accounts;
 CREATE TEMP TABLE migration_ledger_before AS TABLE ledger_entries;
 CREATE TEMP TABLE migration_photos_before AS TABLE photos;
 CREATE TEMP TABLE migration_users_before AS TABLE participants;
+CREATE TEMP TABLE migration_functions_before AS
+SELECT p.oid, p.proname, pg_catalog.pg_get_function_identity_arguments(p.oid) AS arguments
+FROM pg_catalog.pg_proc p
+WHERE p.pronamespace = current_schema()::regnamespace
+  AND p.proname IN ('guard_chain_transition','krug_live_exchange_edges','refresh_exchange_candidates',
+      'krug_search_cycles','find_exchange_cycles','propose_exchange',
+      'krug_cycle_rejections','krug_search_cycles_impl','krug_publish_cycle');
+CREATE TEMP TABLE migration_triggers_before AS
+SELECT t.oid, t.tgfoid
+FROM pg_catalog.pg_trigger t
+JOIN pg_catalog.pg_class c ON c.oid=t.tgrelid
+WHERE c.relnamespace = current_schema()::regnamespace AND NOT t.tgisinternal;
 
 \ir 15_открытый_обмен.sql
 
@@ -67,8 +74,13 @@ $$;
 
 -- Повторное применение также должно сохранить явный opt-out участника.
 UPDATE wishes SET status='CANCELLED' WHERE id = (
-    SELECT w.id FROM wishes w JOIN migration_expected_markers e ON e.id=w.item_id
-    WHERE w.category_id IS NULL AND w.status='ACTIVE' ORDER BY w.id LIMIT 1
+    SELECT w.id FROM wishes w
+    WHERE w.category_id IS NULL AND w.status='ACTIVE'
+      AND NOT EXISTS (
+          SELECT 1 FROM v_chain_links e JOIN exchange_chains c ON c.id=e.chain_id
+          WHERE e.wish_id=w.id AND c.status IN ('AWAITING_CONFIRMATION','CONFIRMED','IN_PROGRESS')
+      )
+    ORDER BY w.id LIMIT 1
 );
 CREATE TEMP TABLE migration_wishes_after AS TABLE wishes;
 
@@ -97,8 +109,32 @@ BEGIN
        OR EXISTS (TABLE migration_photos_before EXCEPT TABLE photos)
        OR EXISTS (TABLE photos EXCEPT TABLE migration_photos_before)
        OR EXISTS (TABLE migration_users_before EXCEPT TABLE participants)
-       OR EXISTS (TABLE participants EXCEPT TABLE migration_users_before) THEN
+       OR EXISTS (TABLE participants EXCEPT TABLE migration_users_before)
+       OR EXISTS (
+           SELECT 1 FROM migration_functions_before old
+           LEFT JOIN pg_catalog.pg_proc p ON p.oid=old.oid AND p.proname=old.proname
+              AND pg_catalog.pg_get_function_identity_arguments(p.oid)=old.arguments
+           WHERE p.oid IS NULL
+       )
+       OR EXISTS (
+           SELECT 1 FROM migration_triggers_before old
+           LEFT JOIN pg_catalog.pg_trigger t ON t.oid=old.oid AND t.tgfoid=old.tgfoid
+           WHERE t.oid IS NULL
+       ) THEN
         RAISE EXCEPTION 'Migration is not idempotent or modifies accepted data';
+    END IF;
+    IF EXISTS (
+        SELECT 1
+        FROM (VALUES
+            ('krug_cycle_rejections(bigint)'),
+            ('krug_search_cycles_impl(bigint,numeric,integer,integer,boolean,boolean)'),
+            ('krug_publish_cycle(bigint[],bigint[],numeric,integer,interval)')
+        ) AS expected(signature)
+        LEFT JOIN pg_catalog.pg_proc p ON p.oid=pg_catalog.to_regprocedure(expected.signature)
+        WHERE p.oid IS NULL OR p.pronamespace <> current_schema()::regnamespace
+          OR NOT coalesce(('search_path='||current_schema()||', pg_catalog')=ANY(p.proconfig),false)
+    ) THEN
+        RAISE EXCEPTION 'The new helpers are missing or have an incorrect search_path';
     END IF;
 END;
 $$;

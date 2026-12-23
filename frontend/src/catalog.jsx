@@ -505,19 +505,18 @@ function Item({id,env:outerEnv,close,pending,preview=false}) {
               button="Сохранить решение" submit={b=>post(`/api/items/${id}/moderation`,b)}
               after={()=>{close();env.changed('Решение модерации сохранено');}}/>
           </Disclosure>}
-          {ownerParticipant && !preview && (open||draft) && <div className="catalog-dialog-action"><Disclosure title="Желания для этой вещи">
-            <WishManager id={id} env={env} wishes={wishes} openToOffers={openToOffers} reserved={item.reserved} openItem={setPreviewId}/>
-          </Disclosure></div>}
+          {ownerParticipant && !preview && (open||draft) && <WishManager id={id} env={env} wishes={wishes} openToOffers={openToOffers}
+            reserved={item.reserved} publiclyAvailable={publiclyAvailable} stale={Boolean(details.refreshing||details.error)} openItem={setPreviewId}/>}
           {!owner&&!preview&&publiclyAvailable&&participant&&<div className="catalog-dialog-action"><TargetWish item={target} env={env} openItem={setPreviewId}/></div>}
           {publiclyAvailable&&!preview&&env.has('ADMIN')&&<Disclosure title="Подбор кругового обмена">
-            <p className="muted">Система автоматически подбирает обмены для опубликованных вещей с учётом желаний и оценки.</p>
+            <p className="muted">Проверка показывает возможные замкнутые варианты, в том числе со свободным выбором. Предложить обмен можно, если на каждом звене есть подходящее явное желание. После резерва все участники подтверждают участие.</p>
             <Action run={()=>request(`/api/exchanges/cycles/${id}`)} after={setSearch}>Проверить возможные циклы</Action>
             {search && (search.length ? <>
               <p className="muted">{search.length===100?'Показаны первые 100 подходящих циклов.':`Найдено циклов: ${search.length}`}</p>
               <ul className="cycle-list">{search.map((row,i)=><li key={i}>{(row.itemTitles??[]).join(' → ')} ↻</li>)}</ul>
             </> : <p>Пока подходящего замкнутого обмена нет.</p>)}
             <Action run={()=>post(`/api/exchanges/proposals/${id}`,{})}
-              after={r=>r.chainId ? env.go('exchanges',r.chainId,'Предложение отправлено участникам') : env.changed('Пока нет доступного цикла')}>Предложить обмен</Action>
+              after={r=>r.chainId ? env.go('exchanges',r.chainId,'Предложение отправлено участникам') : env.changed('Пока нет доступного цикла с явными желаниями на каждом звене')}>Предложить обмен</Action>
           </Disclosure>}
         </>;
       }}</Result></div>
@@ -525,7 +524,79 @@ function Item({id,env:outerEnv,close,pending,preview=false}) {
     {previewId&&<Item key={previewId} id={previewId} env={env} close={()=>setPreviewId(null)} preview/>}
   </>;
 }
-function WishManager({id,env,wishes,openToOffers,reserved,openItem}) {
+// Only fetch the first distinct receiving items, regardless of how many cycles contain them.
+const OFFER_OPTION_LIMIT=10;
+async function loadOfferOptions(id,ownerId) {
+  const cycles=await request(`/api/exchanges/cycles/${id}`);
+  const ids=[...new Set(cycles.filter(c=>String(c.itemIds[0])===String(id)&&c.itemIds.length>1).map(c=>c.itemIds[1]))];
+  const items=await Promise.all(ids.slice(0,OFFER_OPTION_LIMIT).map(async targetId=>{
+    try {
+      const {item,photos}=await request(`/api/items/${targetId}`);
+      if(item.owner_id===ownerId||!item.publicly_available||item.reserved) return null;
+      return {...item,photo_id:photos[0]?.id,visible:true};
+    } catch(e) {
+      if(e.status===403||e.status===404) return null;
+      throw e;
+    }
+  }));
+  return {items:items.filter(Boolean),limited:ids.length>OFFER_OPTION_LIMIT||cycles.length===100};
+}
+function OfferChoices({id,env,busy,disabled,saveChoices,openItem}) {
+  const [state,setState]=useState({loading:true,data:null});
+  const [attempt,setAttempt]=useState(0);
+  const [selected,setSelected]=useState([]);
+  const [error,setError]=useState('');
+  const [saved,setSaved]=useState(false);
+  const saving=useRef(false);
+  const loadKey=`${id}:${env.revision}:${attempt}`;
+  useEffect(()=>{
+    let active=true;
+    setState({loading:true,data:null});setSelected([]);setSaved(false);
+    loadOfferOptions(id,env.actor.id).then(data=>{
+      if(active) setState({loadKey,data});
+    },e=>{
+      if(active) setState({loadKey,error:e.message,data:null});
+    });
+    return ()=>{active=false;};
+  },[loadKey,env.actor.id]);
+  const ready=state.loadKey===loadKey&&!state.loading&&!state.error;
+  const blocked=busy||disabled||saved||!ready;
+  function toggle(targetId,checked) {
+    setSelected(previous=>checked?[...previous,targetId]:previous.filter(value=>value!==targetId));
+  }
+  async function save() {
+    if(blocked||saving.current||!selected.length||selected.length>5) return;
+    saving.current=true;setError('');
+    try {
+      await saveChoices(state.data.items.filter(item=>selected.includes(item.id)));
+      setSaved(true);
+    } catch(e) {setError(e.message);}
+    finally {saving.current=false;}
+  }
+  return <section className="wish-manager catalog-dialog-action">
+    <h3>Возможные встречные вещи</h3>
+    <p className="muted">Выберите, что хотите получить за свою вещь. Варианты могут измениться. Если обмен будет найден, каждый участник отдельно подтвердит участие.</p>
+    <Result state={{...(state.loadKey===loadKey?state:{loading:true}),retry:()=>setAttempt(previous=>previous+1)}}>{({items,limited})=><>
+      {items.length>0?<><ul className="wish-rows target-results">{items.map(item=><li key={item.id} className="wish-row">
+        <ItemThumbnail item={item}/><div className="wish-summary"><strong>{item.title}</strong>
+          <small>{label(item.condition)} · {money(item.exchange_value)} баллов</small>
+          <button type="button" className="text-button" onClick={()=>openItem(item.id)}>Открыть карточку</button></div>
+        <div className="wish-actions"><label className="check"><input type="checkbox" aria-label={`Выбрать «${item.title}»`} checked={selected.includes(item.id)}
+          disabled={blocked||selected.length>=5&&!selected.includes(item.id)} onChange={e=>toggle(item.id,e.target.checked)}/>Выбрать</label></div>
+      </li>)}</ul>
+        <p className="muted" role="status">Выбрано {selected.length} из 5 желаний</p>
+      </>:<p className="muted">Пока нет доступных встречных вещей.</p>}
+      {limited&&<p className="muted">Показана часть подходящих вариантов.</p>}
+      <div className="row">
+        {items.length>0&&<button type="button" disabled={blocked||!selected.length} onClick={save}>
+          {busy?'Сохранение…':selected.length>1?'Добавить выбранные желания':'Добавить выбранное желание'}</button>}
+        <button type="button" className="secondary" disabled={busy||disabled||saved} onClick={()=>{setError('');setAttempt(previous=>previous+1);}}>Обновить варианты</button>
+      </div>
+    </>}</Result>
+    {error&&<p className="alert" role="alert">{error}</p>}
+  </section>;
+}
+function WishManager({id,env,wishes,openToOffers,reserved,publiclyAvailable,stale,openItem}) {
   const active=wishes.filter(w=>w.status==='ACTIVE');
   const [editing,setEditing]=useState(null);
   const [busy,setBusy]=useState(false);
@@ -542,8 +613,25 @@ function WishManager({id,env,wishes,openToOffers,reserved,openItem}) {
     catch(e){setError(e.message);}
     finally{setBusy(false);}
   }
-  return <div className="wish-manager">
-    {!active.length&&<p className="muted">{openToOffers?'Пока нет желаний. Система сможет предложить подходящие вещи.':'Пока нет желаний. Добавьте желание или разрешите другие предложения.'}</p>}
+  async function saveChoices(targets) {
+    setBusy(true);setError('');
+    let saved=0;
+    try {
+      for(const target of targets) {
+        await post(`/api/items/${id}/wishes`,wishBody({categoryId:target.category_id,target}));
+        saved++;
+      }
+      env.changed(saved===1?'Желание добавлено':`Добавлено желаний: ${saved}`);
+    } catch(e) {
+      if(saved===0) throw e;
+      env.changed(`Сохранено ${saved} из ${targets.length} желаний. ${e.message} Остальные можно добавить через каталог, когда вещь доступна для обмена.`);
+    } finally {setBusy(false);}
+  }
+  return <>
+    {publiclyAvailable&&!reserved&&openToOffers&&!active.length&&<OfferChoices id={id} env={env} busy={busy}
+      disabled={stale||Boolean(editing)} saveChoices={saveChoices} openItem={openItem}/>}
+    <div className="catalog-dialog-action"><Disclosure title="Желания для этой вещи"><div className="wish-manager">
+    {!active.length&&<p className="muted">{openToOffers?'Пока нет желаний. Для свободного выбора система покажет подходящие встречные вещи.':'Пока нет желаний. Добавьте желание или разрешите другие предложения.'}</p>}
     {reserved&&<p className="muted">Желания можно изменить после освобождения вещи из обмена.</p>}
     <WishRows env={env} wishes={active.map(w=>({...wishFromRow(w),id:w.id}))} openItem={openItem}
       edit={!reserved&&!busy&&!editing ? i=>setEditing(active[i]) : null} remove={!reserved&&!busy&&!editing ? i=>remove(active[i]) : null}/>
@@ -553,7 +641,7 @@ function WishManager({id,env,wishes,openToOffers,reserved,openItem}) {
         if(editing.id) await request(`${path}/${editing.id}`,'PUT',wishBody(wish));
         else await post(path,wishBody(wish));
         setEditing(null);env.changed(editing.id?'Желание заменено':'Желание добавлено');
-      }}/> : active.length<5&&<button className="secondary" type="button" onClick={()=>setEditing({})}>Добавить желание</button>)}
+      }}/> : active.length<5&&<button className="secondary" type="button" disabled={busy} onClick={()=>setEditing({})}>Добавить желание</button>)}
     <label className="check offer-setting"><input type="checkbox" checked={Boolean(openToOffers)} disabled={reserved||busy||Boolean(editing)}
       onChange={e=>changeOpen(e.target.checked)}/>Рассматривать другие предложения, если нет явных желаний</label>
     {error&&<p className="alert" role="alert">{error}</p>}
@@ -562,7 +650,8 @@ function WishManager({id,env,wishes,openToOffers,reserved,openItem}) {
         {w.target_item_id?(w.target_title??'Конкретная вещь недоступна'):(env.categories.find(c=>c.id===w.category_id)?.name??'Категория недоступна')}
         {' '}<Status value={w.status}/></li>)}
     </ul></details>}
-  </div>;
+    </div></Disclosure></div>
+  </>;
 }
 function TargetWish({item,env,openItem}) {
   const [mine,setMine]=useState('');

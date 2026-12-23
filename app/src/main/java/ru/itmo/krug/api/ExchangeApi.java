@@ -73,7 +73,9 @@ class ExchangeApi {
     }
 
     @GetMapping("/cycles/{itemId}")
-    @Operation(summary="Найти циклы функцией find_exchange_cycles")
+    @Operation(summary="Посмотреть варианты обмена без резерва",
+               description="find_exchange_cycles показывает до 100 замкнутых вариантов, включая открытые предложения. "
+                       + "В itemIds первая вещь принадлежит инициатору поиска, вторую он получит при обмене.")
     List<ExchangeStore.Cycle> cycles(Authentication a,@PathVariable long itemId,
                                     @RequestParam(required=false) @DecimalMin("0") @Digits(integer=10,fraction=2) BigDecimal tolerance,
                                     @RequestParam(required=false) @Min(2) @Max(8) Integer maxItems) {
@@ -82,7 +84,9 @@ class ExchangeApi {
     }
 
     @PostMapping("/proposals/{itemId}")
-    @Operation(summary="Создать предложение с резервами функцией propose_exchange")
+    @Operation(summary="Создать предложение с резервами функцией propose_exchange",
+               description="У каждого участника должно быть подходящее желание по категории или конкретной вещи. "
+                       + "Если готового круга нет, chainId равен null. После резерва каждый участник отвечает отдельно.")
     Proposal propose(Authentication a,@PathVariable long itemId,@Valid @RequestBody Search body) {
         return new Proposal(service.propose(participant.get(a),itemId,body.tolerance(settings),body.max(settings),body.hours(settings)));
     }

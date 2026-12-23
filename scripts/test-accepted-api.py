@@ -204,21 +204,45 @@ def publication_and_open_choice(admin, owners):
     owners[4].request("PUT",opened,{"enabled":False},204)
     assert owners[7].post(f"/api/exchanges/proposals/{last}",{})["chainId"] is None
     owners[4].request("PUT",opened,{"enabled":True},204)
+    preview=f"/api/exchanges/cycles/{first}?maxItems=4"
+    ring=[first,last,third,second]
+    assert any(c["itemIds"]==ring for c in owners[4].request("GET",preview))
+    assert owners[7].post(f"/api/exchanges/proposals/{last}",{})["chainId"] is None
+    # Two open links. Choosing the first target still cannot reserve the ring.
+    last_path=f"/api/items/{last}/wishes"
+    last_wish=next(w for w in owners[7].request("GET",f"/api/items/{last}")["wishes"] if w["status"]=="ACTIVE")
+    owners[7].request("DELETE",f"{last_path}/{last_wish['id']}",expected=204)
+    owners[7].request("PUT",f"/api/items/{last}/open-to-offers",{"enabled":True},204)
+    assert any(c["itemIds"]==ring for c in owners[4].request("GET",preview))
+    choice_path=f"/api/items/{first}/wishes"
+    choice={"categoryId":109,"targetItemId":last}
+    chosen=owners[4].post(choice_path,choice,201)["id"]
+    assert owners[4].post(choice_path,choice,201)["id"]==chosen
+    assert owners[4].post(f"/api/exchanges/proposals/{first}",{})["chainId"] is None
+    for browser,item_id in zip(owners.values(),ids):
+        assert not browser.request("GET",f"/api/items/{item_id}")["item"]["reserved"]
+    owners[7].post(last_path,{"categoryId":109,"targetItemId":third},201)
     chain=owners[7].post(f"/api/exchanges/proposals/{last}",{})["chainId"]
     assert chain
     detail=owners[4].request("GET",f"/api/exchanges/{chain}")
     assert {row["item_id"] for row in detail["reservations"]}==set(ids)
     assert all(row["decision_status"]=="PENDING" for row in detail["participants"])
+    assert owners[4].post(choice_path,choice,201)["id"]==chosen
+    owners[4].post(choice_path,dict(choice,desiredCondition="GOOD"),409)
+    owners[5].post(choice_path,choice,403)
     assert all(row["offered_condition"]=="GOOD" and row["desired_photo_id"] for row in detail["links"])
     assert any(r["id"]==chain for r in owners[4].request("GET","/api/exchanges?section=pending"))
     assert owners[4].post(f"/api/exchanges/{chain}/decision",{"accepted":False})["status"]=="CANCELLED"
     assert not any(r["id"]==chain for r in owners[4].request("GET","/api/exchanges?section=pending"))
     assert any(r["id"]==chain for r in owners[4].request("GET","/api/exchanges?section=history"))
-    # A different start cannot resend the same directed ring.
-    retry=owners[6].post(f"/api/exchanges/proposals/{third}",{"maxItems":4})["chainId"]
-    if retry is not None:
-        assert len(admin.request("GET",f"/api/exchanges/{retry}")["reservations"])<4
-        admin.post(f"/api/exchanges/{retry}/cancel",{"reason":"Завершение проверки альтернативы"})
+    # Retrying the same choice must not advance the queue or undo a rejection.
+    assert owners[4].post(choice_path,choice,201)["id"]==chosen
+    assert owners[6].post(f"/api/exchanges/proposals/{third}",{"maxItems":4})["chainId"] is None
+    owners[4].request("DELETE",f"{choice_path}/{chosen}",expected=204)
+    assert owners[4].post(choice_path,choice,201)["id"]!=chosen
+    repeated=owners[6].post(f"/api/exchanges/proposals/{third}",{"maxItems":4})["chainId"]
+    assert repeated and repeated!=chain
+    admin.post(f"/api/exchanges/{repeated}/cancel",{"reason":"Завершение проверки нового желания"})
     print("UC-01: multipart, search, replacement, opt-out, free choice, soft condition, refusal")
 
 

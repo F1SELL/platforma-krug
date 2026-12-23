@@ -21,6 +21,12 @@ ALTER FUNCTION :"krug_schema".krug_live_exchange_edges(numeric, bigint)
     SET search_path TO :"krug_schema", pg_catalog;
 ALTER FUNCTION :"krug_schema".refresh_exchange_candidates(bigint, numeric)
     SET search_path TO :"krug_schema", pg_catalog;
+ALTER FUNCTION :"krug_schema".krug_cycle_rejections(bigint)
+    SET search_path TO :"krug_schema", pg_catalog;
+ALTER FUNCTION :"krug_schema".krug_search_cycles_impl(bigint, numeric, integer, integer, boolean, boolean)
+    SET search_path TO :"krug_schema", pg_catalog;
+ALTER FUNCTION :"krug_schema".krug_publish_cycle(bigint[], bigint[], numeric, integer, interval)
+    SET search_path TO :"krug_schema", pg_catalog;
 ALTER FUNCTION :"krug_schema".krug_search_cycles(bigint, numeric, integer, integer, boolean)
     SET search_path TO :"krug_schema", pg_catalog;
 ALTER FUNCTION :"krug_schema".find_exchange_cycles(bigint, numeric, integer)

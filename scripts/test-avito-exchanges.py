@@ -505,6 +505,14 @@ def wish_filters():
         browser.request('DELETE',path+'/'+str(wid),expected=204)
     ids=[browser.post(path,{'categoryId':target['category_id']},201)['id'] for _ in range(5)]
     browser.post(path,{'categoryId':target['category_id']},409)
+    browser.request('DELETE',path+'/'+str(ids.pop()),expected=204)
+    chosen=browser.post(path,soft,201)['id']
+    ids.append(chosen)
+    assert browser.post(path,soft,201)['id']==chosen
+    browser.post(path,dict(soft,desiredCondition=target['condition']),409)
+    browser.post(path,{'categoryId':items[2]['category_id'],'targetItemId':items[2]['id']},409)
+    assert {w['id'] for w in browser.request('GET',f"/api/items/{source['id']}")['wishes']
+            if w['status']=='ACTIVE'}==set(ids)
     for wid in ids: browser.request('DELETE',path+'/'+str(wid),expected=204)
     other=next(r for r in available() if r['owner_id']!=source['owner_id'] and abs(r['exchange_value']-source['exchange_value'])>20)
     wid=wish(source,other)
@@ -543,17 +551,22 @@ def main():
     parser=argparse.ArgumentParser()
     parser.add_argument('--ui-fixture',type=Path)
     parser.add_argument('--ui-size',type=int,choices=[4,5,6,7,8],default=4)
-    parser.add_argument('--ui-mode',choices=['mixed','exact','category'],default='mixed')
+    parser.add_argument('--ui-mode',choices=['mixed','exact','category','choice'],default='mixed')
     parser.add_argument('--case',choices=['all','exact','category','branch','accounts','legacy','priority','incident','refusal','expiry','filters'],default='all')
     parser.add_argument('--coverage-file',type=Path)
     parser.add_argument('--synthetic',action='store_true',help='Use 07 demo photos for a browser fixture without Avito archives')
     args=parser.parse_args()
+    if args.ui_mode=='choice' and not (args.synthetic and args.ui_size==6 and args.ui_fixture):
+        parser.error('choice needs --synthetic --ui-size 6 --ui-fixture FILE')
     if args.synthetic:
-        if not args.ui_fixture or args.ui_size not in (4,5,6) or (args.ui_mode!='exact' and args.ui_size!=5):
+        if not args.ui_fixture or args.ui_size not in (4,5,6) or (args.ui_mode not in ('exact','choice') and args.ui_size!=5):
             parser.error('--synthetic needs --ui-fixture and either --ui-mode exact --ui-size 4/5/6 or --ui-size 5')
         api.wait_ready()
         items=api.synthetic_group(rows,args.ui_size)
         prepare(items,'demo-catalog-')
+        if args.ui_mode=='choice':
+            last=items[-1]
+            owner(last).request('PUT',f"/api/items/{last['id']}/open-to-offers",{'enabled':True},expected=204)
         args.ui_fixture.write_text(json.dumps(items,ensure_ascii=False))
         print(f'Synthetic UI fixture ready: {[r["id"] for r in items]}')
         return

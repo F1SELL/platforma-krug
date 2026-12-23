@@ -125,7 +125,10 @@ class CatalogApi {
 
     @PostMapping("/items/{id}/wishes")
     @ResponseStatus(HttpStatus.CREATED)
-    @Operation(summary="Добавить явное желание",description="Минимальная и максимальная оценка, город и компенсация сохранены для совместимости; желаемое состояние учитывается при ранжировании.")
+    @Operation(summary="Добавить явное желание",
+               description="Укажите categoryId для любой вещи категории или дополнительно targetItemId для конкретной вещи. "
+                       + "Повтор активного точного желания с теми же условиями возвращает его ID. "
+                       + "Желаемое состояние влияет на приоритет. Границы оценки, город и компенсация сохранены для совместимости.")
     Map<String,Long> wish(Authentication a,@PathVariable long id,@Valid @RequestBody Wish b) {
         return Map.of("id",catalog.wish(participant.get(a),id,b.categoryId(),b.targetItemId(),b.desiredCondition(),
                 b.minValue(),b.maxValue(),b.city(),b.acceptsPoints()));
@@ -146,7 +149,8 @@ class CatalogApi {
 
     @PutMapping("/items/{id}/open-to-offers")
     @ResponseStatus(HttpStatus.NO_CONTENT)
-    @Operation(summary="Разрешить или запретить предложения при отсутствии явных желаний")
+    @Operation(summary="Включить или отключить показ вариантов при отсутствии явных желаний",
+               description="Открытость позволяет увидеть варианты в карточке. Для резерва добавьте подходящее желание.")
     void openToOffers(Authentication a,@PathVariable long id,@Valid @RequestBody Availability b) {
         catalog.openToOffers(participant.get(a),id,b.enabled());
     }

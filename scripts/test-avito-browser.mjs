@@ -9,7 +9,7 @@ if (base !== 'http://127.0.0.1:18081') throw new Error('Use isolated Avito test 
 const items = JSON.parse(await fs.readFile(process.argv[2], 'utf8'));
 assert(items.length>=4 && items.length<=8);
 const mode=process.env.KRUG_UI_MODE||'mixed';
-assert(['mixed','exact','category'].includes(mode));
+assert(['mixed','exact','category','choice'].includes(mode));
 const decision=process.env.KRUG_UI_DECISION||'accept';
 assert(['accept','decline'].includes(decision));
 const password = process.env.KRUG_DEMO_PASSWORD || 'Krug-demo-2026!';
@@ -88,6 +88,24 @@ async function saveWish(source,target,exact) {
   await postUI(page,'/api/items/'+source.id+'/wishes',dialog.getByRole('button',{name:'Сохранить желание'}),201);
   await dialog.getByRole('status').filter({hasText:'Желание добавлено'}).waitFor();
 }
+async function chooseFromPreview(source,target) {
+  const page=await login(source.owner_id);
+  const dialog=await openItem(page,source,true);
+  const pick=dialog.getByRole('checkbox',{name:'Выбрать «'+target.title+'»',exact:true});
+  await pick.check();
+  const itemPath='/api/items/'+source.id;
+  const before=await (await page.request.get(base+itemPath)).json();
+  assert.equal(before.item.reserved,false);
+  assert(!before.wishes.some(w=>w.status==='ACTIVE'));
+  const result=await postUI(page,itemPath+'/wishes',dialog.getByRole('button',{name:'Добавить выбранное желание',exact:true}),201);
+  await dialog.getByRole('status').filter({hasText:'Желание добавлено'}).waitFor();
+  const after=await (await page.request.get(base+itemPath)).json();
+  const active=after.wishes.filter(w=>w.status==='ACTIVE');
+  assert.equal(active.length,1);
+  assert.equal(active[0].id,result.id);
+  assert.equal(active[0].target_item_id,target.id);
+  assert.equal(after.item.reserved,false);
+}
 async function chainDetail(page,chain) {
   await go(page,'exchanges/'+chain,'Условия обмена');
   await page.getByRole('heading',{name:'Что участники отдают и получают'}).waitFor();
@@ -129,7 +147,10 @@ async function chooseShipmentItems(page,planner,ids,transfers) {
 }
 
 try {
-  for (let i=0;i<items.length;i++) await saveWish(items[i],items[(i+1)%items.length],mode==='exact'||(mode==='mixed'&&i===0));
+  for (let i=0;i<items.length;i++) {
+    if (mode==='choice'&&i===items.length-1) await chooseFromPreview(items[i],items[0]);
+    else await saveWish(items[i],items[(i+1)%items.length],mode==='choice'||mode==='exact'||(mode==='mixed'&&i===0));
+  }
   console.log('Browser: '+items.length+' wishes saved ('+mode+')');
   const lead=await login(items[0].owner_id);
   // Maintenance is intentionally disabled on this isolated fixture. Initiate matching through
